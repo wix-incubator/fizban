@@ -68,12 +68,12 @@ function frameThrottle (fn) {
  *
  * @param {function} fn
  * @param {number} interval
- * @return {function}
+ * @return {function & {cancel: function(): void}}
  */
 function debounce (fn, interval) {
   let debounced = 0;
 
-  return function bounce () {
+  function bounce () {
     if (debounced) {
       window.clearTimeout(debounced);
     }
@@ -82,7 +82,16 @@ function debounce (fn, interval) {
       debounced = 0;
       fn();
     }, interval);
+  }
+
+  bounce.cancel = function () {
+    if (debounced) {
+      window.clearTimeout(debounced);
+      debounced = 0;
+    }
   };
+
+  return bounce;
 }
 
 /**
@@ -161,6 +170,24 @@ function transformRangeToPosition (range, viewportSize, rect) {
   return (startPosition + percentage * duration) | 0;
 }
 
+/**
+ * Convert an element's offset from its offsetParent into an offset from its parent element.
+ *
+ * @param {HTMLElement} element
+ * @param {number} offset element's offset relative to its offsetParent
+ * @param {boolean} isHorizontal
+ * @return {number}
+ */
+function getOffsetWithinParent (element, offset, isHorizontal) {
+  const parent = element.parentElement;
+
+  if (!parent || parent === element.offsetParent || parent.offsetParent !== element.offsetParent) {
+    return offset;
+  }
+
+  return offset - ((isHorizontal ? parent.offsetLeft : parent.offsetTop) || 0);
+}
+
 function computeStickinessIntoFullRange(offsetTree, absoluteStartOffset, absoluteEndOffset, viewportSize, isHorizontal) {
   let accumulatedOffset = 0;
   const newAbsoluteRange = {start: absoluteStartOffset, end: absoluteEndOffset};
@@ -208,18 +235,19 @@ function computeStickinessIntoFullRange(offsetTree, absoluteStartOffset, absolut
         // stuckStart is the amount needed to scroll to reach the stuck state
         const stuckStart = accumulatedOffset - sticky.start;
 
-        // check if stuckStart is before the point of scroll where the timeline starts
-        const isBeforeStart = stuckStart < newAbsoluteRange.start;
+        // check if stuckStart is before (or exactly at) the point of scroll where the timeline starts
+        const isBeforeStart = stuckStart <= newAbsoluteRange.start;
         // check if stuckStart is inside the timeline's active scroll interval
         const isInsideDuration = !isBeforeStart && stuckStart <= newAbsoluteRange.end;
 
         let extraOffset = 0;
-        const parent = offsetTree[index - 1]?.element;
+        // the stuck interval is bounded by the sticky element's containing block, which isn't necessarily its offsetParent
+        const parent = node.element.parentElement || offsetTree[index - 1]?.element;
 
         if (parent) {
           if (isBeforeStart || isInsideDuration) {
             const parentSize = (isHorizontal ? parent.offsetWidth : parent.offsetHeight) || 0;
-            const elementOffset = node.offset;
+            const elementOffset = getOffsetWithinParent(node.element, node.offset, isHorizontal);
             const elementSize = (isHorizontal ? node.element.offsetWidth : node.element.offsetHeight) || 0;
 
             extraOffset = parentSize - (elementOffset + elementSize);
@@ -250,21 +278,21 @@ function computeStickinessIntoFullRange(offsetTree, absoluteStartOffset, absolut
  * @return {ScrollScene}
  */
 function transformSceneRangesToOffsets (scene, rect, viewportSize, isHorizontal, absoluteOffsetContext, offsetTree) {
-  const { start, end, duration } = scene;
+  const { start, end } = scene;
+  // keep the original duration so recomputing an already transformed scene doesn't reuse a resolved one
+  const durationRange = 'durationRange' in scene ? scene.durationRange : scene.duration;
 
   let startOffset = start;
   let endOffset = end;
   let startRange = scene.startRange;
   let endRange = scene.endRange;
-  let overrideDuration;
 
-  if (typeof duration === 'string') {
-    startRange = { name: duration, offset: 0 };
-    endRange = { name: duration, offset: 100 };
+  if (typeof durationRange === 'string') {
+    startRange = { name: durationRange, offset: 0 };
+    endRange = { name: durationRange, offset: 100 };
 
     startOffset = transformRangeToPosition(startRange, viewportSize, rect);
     endOffset = transformRangeToPosition(endRange, viewportSize, rect);
-    overrideDuration = endOffset - startOffset;
 
     const newAbsoluteRange = computeStickinessIntoFullRange(offsetTree, startOffset, endOffset, viewportSize, isHorizontal);
 
@@ -295,16 +323,16 @@ function transformSceneRangesToOffsets (scene, rect, viewportSize, isHorizontal,
 
       endOffset = newAbsoluteRange.start + (endRange.offset / 100) * (newAbsoluteRange.end - newAbsoluteRange.start) + endAdd;
     }
-    else if (typeof duration === 'number') {
-      endOffset = startOffset + duration;
+    else if (typeof durationRange === 'number') {
+      endOffset = startOffset + durationRange;
     }
   }
 
-  if (!overrideDuration && !duration) {
-    overrideDuration = endOffset - startOffset;
-  }
+  const duration = typeof durationRange === 'number' && durationRange
+    ? durationRange
+    : endOffset - startOffset;
 
-  return {...scene, start: startOffset, end: endOffset, startRange, endRange, duration: overrideDuration || duration };
+  return {...scene, start: startOffset, end: endOffset, startRange, endRange, duration, durationRange };
 }
 
 /**
@@ -917,7 +945,7 @@ function getController (config) {
   let scrollMetrics = getScrollMetrics(root, horizontal);
 
   let lastP;
-  let viewportObserver, rangesResizeObserver, contentResizeObserver, viewportResizeHandler, scrollportResizeObserver;
+  let viewportObserver, rangesResizeObserver, contentResizeObserver, contentResizeHandler, viewportResizeHandler, scrollportResizeObserver;
   const rangesToObserve = [];
   const scrollRangesToObserve = [];
   const targetToSceneGroup = new Map();
@@ -1065,7 +1093,8 @@ function getController (config) {
         }
 
         if (contentTargets.length) {
-          contentResizeObserver = new window.ResizeObserver(debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL));
+          contentResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
+          contentResizeObserver = new window.ResizeObserver(contentResizeHandler);
 
           contentTargets.forEach(target => {
             contentResizeObserver.observe(target, {box: 'border-box'});
@@ -1175,7 +1204,13 @@ function getController (config) {
       contentResizeObserver = null;
     }
 
+    if (contentResizeHandler) {
+      contentResizeHandler.cancel();
+      contentResizeHandler = null;
+    }
+
     if (viewportResizeHandler) {
+      viewportResizeHandler.cancel();
       if (scrollportResizeObserver) {
         scrollportResizeObserver.disconnect();
         scrollportResizeObserver = null;

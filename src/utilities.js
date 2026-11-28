@@ -66,12 +66,12 @@ function frameThrottle (fn) {
  *
  * @param {function} fn
  * @param {number} interval
- * @return {function}
+ * @return {function & {cancel: function(): void}}
  */
 function debounce (fn, interval) {
   let debounced = 0;
 
-  return function bounce () {
+  function bounce () {
     if (debounced) {
       window.clearTimeout(debounced);
     }
@@ -80,7 +80,16 @@ function debounce (fn, interval) {
       debounced = 0;
       fn();
     }, interval);
+  }
+
+  bounce.cancel = function () {
+    if (debounced) {
+      window.clearTimeout(debounced);
+      debounced = 0;
+    }
   };
+
+  return bounce;
 }
 
 export {

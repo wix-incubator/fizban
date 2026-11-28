@@ -171,133 +171,36 @@ test.describe('view timeline ranges', () => {
     }));
   });
 
-  test('extends ranges over the stuck interval of a sticky subject', async ({ harness, page }) => {
-    await requireNativeTimelines(harness);
-    await harness.mount(stickyPage('position: relative'), STICKY_CSS);
-
-    const cases = ['entry', 'contain', 'cover'].map(name => stickyRangeCase(name));
-    await setupViewParity(page, cases);
-
-    expectNativeParity(await harness.sample({ positions: positionsUpTo(2400, 48), names: cases.map(({ name }) => name) }));
-  });
 });
 
-function stickyRangeCase (name) {
-  return {
-    name,
-    subject: '#sticky',
-    scene: { start: { name, offset: 0 }, end: { name, offset: 100 } },
-    native: { rangeStart: `${name} 0%`, rangeEnd: `${name} 100%` }
-  };
-}
+test.describe('sticky subjects', () => {
+  const STICKY_RANGE_NAMES = ['entry', 'contain', 'exit', 'cover'];
 
-/*
- * Known bugs: these are expected to fail until fixed, at which point Playwright reports them as unexpectedly passing.
- */
-test.describe('known issues', () => {
-  test('exit range of a sticky subject starts after it unsticks', async ({ harness, page }) => {
-    test.fail(true, 'a stuck interval starting exactly at the range start is treated as inside the range, not before it');
-    await requireNativeTimelines(harness);
-    await harness.mount(stickyPage('position: relative'), STICKY_CSS);
+  const stickyCases = [
+    ...STICKY_RANGE_NAMES.map(name => ({
+      name: `${name} as start/end`,
+      subject: '#sticky',
+      scene: { start: { name, offset: 0 }, end: { name, offset: 100 } },
+      native: { rangeStart: `${name} 0%`, rangeEnd: `${name} 100%` }
+    })),
+    ...STICKY_RANGE_NAMES.map(name => ({
+      name: `${name} as duration`,
+      subject: '#sticky',
+      scene: { duration: name },
+      native: { rangeStart: `${name} 0%`, rangeEnd: `${name} 100%` }
+    }))
+  ];
 
-    await setupViewParity(page, [stickyRangeCase('exit')]);
+  for (const [parent, wrapperStyle] of [['positioned', 'position: relative'], ['unpositioned', '']]) {
+    test(`extends ranges over the stuck interval within a ${parent} parent`, async ({ harness, page }) => {
+      await requireNativeTimelines(harness);
+      await harness.mount(stickyPage(wrapperStyle), STICKY_CSS);
 
-    expectNativeParity(await harness.sample({ positions: positionsUpTo(2400, 48), names: ['exit'] }));
-  });
+      await setupViewParity(page, stickyCases);
 
-  test('progress stays within [0, 1] for a sticky subject with a named range duration', async ({ harness, page }) => {
-    test.fail(true, 'duration is computed before the stuck interval is added to start/end in getTransformedSceneGroup');
-    await harness.mount(stickyPage('position: relative'), STICKY_CSS);
-    await page.evaluate(() => {
-      const { e2e } = window;
-      e2e.create({
-        observeViewportEntry: false,
-        scenes: [{ viewSource: document.getElementById('sticky'), duration: 'contain', effect: e2e.recorder('contain') }]
-      }).start();
-    });
-
-    for (const y of positionsUpTo(2400, 24)) {
-      await harness.scrollTo({ y });
-      const progress = await harness.progress('contain');
-      expect(progress, `progress @ ${y}px`).toBeGreaterThanOrEqual(0);
-      expect(progress, `progress @ ${y}px`).toBeLessThanOrEqual(1);
-    }
-  });
-
-  test('stuck interval is bounded by the sticky subject\'s parent when it is not positioned', async ({ harness, page }) => {
-    test.fail(true, 'the stuck interval is measured against offsetParent instead of the sticky containing block');
-    await requireNativeTimelines(harness);
-    await harness.mount(stickyPage(''), STICKY_CSS);
-
-    await setupViewParity(page, [stickyRangeCase('cover')]);
-
-    expectNativeParity(await harness.sample({ positions: positionsUpTo(2400, 24), names: ['cover'] }));
-  });
-
-  for (const form of ['named range duration', 'start/end range offsets']) {
-    test(`progress uses the recomputed range length after a viewSource resize (${form})`, async ({ harness, page }) => {
-      test.fail(true, 'recomputing a transformed scene keeps its previously resolved numeric duration');
-      await harness.mount(VIEW_PAGE);
-      await page.evaluate(form => {
-        const { e2e } = window;
-        const range = form === 'named range duration'
-          ? { duration: 'cover' }
-          : { start: { name: 'cover', offset: 0 }, end: { name: 'cover', offset: 100 } };
-
-        e2e.create({
-          observeViewportEntry: false,
-          observeSourcesResize: true,
-          scenes: [{ ...range, viewSource: document.getElementById('small'), effect: e2e.recorder('scene') }]
-        }).start();
-      }, form);
-      await harness.waitForDebounce();
-
-      await page.evaluate(() => { document.getElementById('small').style.height = '500px'; });
-      await harness.settle();
-      await harness.scrollTo({ y: 1000 });
-
-      expect(await harness.last('scene')).toMatchObject({ start: 600, end: 1700, duration: 1100, progress: 400 / 1100 });
+      expectNativeParity(await harness.sample({ positions: positionsUpTo(2400, 48), names: stickyCases.map(({ name }) => name) }));
     });
   }
-
-  test('progress uses the recomputed range length after a window resize', async ({ harness, page }) => {
-    test.fail(true, 'recomputing a transformed scene keeps its previously resolved numeric duration');
-    await harness.mount(VIEW_PAGE);
-    await page.evaluate(() => {
-      const { e2e } = window;
-      e2e.create({
-        observeViewportEntry: false,
-        observeViewportResize: true,
-        scenes: [{ viewSource: document.getElementById('small'), duration: 'cover', effect: e2e.recorder('scene') }]
-      }).start();
-    });
-    await harness.scrollTo({ y: 1000 });
-
-    await page.setViewportSize({ width: 800, height: 400 });
-
-    await expect.poll(() => harness.last('scene'), { timeout: 2000 }).toMatchObject({ start: 800, end: 1500, progress: 200 / 700 });
-  });
-
-  test('destroy() cancels a pending debounced range refresh', async ({ harness, page }) => {
-    test.fail(true, 'the debounced refresh scheduled by ResizeObserver\'s initial notification is not cleared on destroy');
-    await harness.mount(VIEW_PAGE);
-    const callsAfterDestroy = await page.evaluate(async () => {
-      const { e2e } = window;
-      const scroller = e2e.create({
-        observeViewportEntry: false,
-        observeContentResize: true,
-        scenes: [{ viewSource: document.getElementById('small'), duration: 'cover', effect: e2e.recorder('scene') }]
-      });
-      scroller.start();
-      await e2e.frames(2);
-      scroller.destroy();
-      return e2e.calls.scene.length;
-    });
-
-    await harness.waitForDebounce();
-
-    expect((await harness.calls('scene')).length).toBe(callsAfterDestroy);
-  });
 });
 
 test.describe('viewport entry observation', () => {
@@ -364,26 +267,34 @@ test.describe('viewport entry observation', () => {
 });
 
 test.describe('dynamic view ranges', () => {
-  test('recomputes ranges when the viewSource resizes with observeSourcesResize', async ({ harness, page }) => {
-    await harness.mount(VIEW_PAGE);
-    await page.evaluate(() => {
-      const { e2e } = window;
-      const viewSource = document.getElementById('small');
-      const options = { observeViewportEntry: false };
-      e2e.create({ ...options, observeSourcesResize: true, scenes: [{ viewSource, duration: 'cover', effect: e2e.recorder('observed') }] }).start();
-      e2e.create({ ...options, scenes: [{ viewSource, duration: 'cover', effect: e2e.recorder('static') }] }).start();
+  const COVER_FORMS = {
+    'named range duration': { duration: 'cover' },
+    'start/end range offsets': { start: { name: 'cover', offset: 0 }, end: { name: 'cover', offset: 100 } }
+  };
+
+  for (const [form, range] of Object.entries(COVER_FORMS)) {
+    test(`recomputes ranges when the viewSource resizes with observeSourcesResize (${form})`, async ({ harness, page }) => {
+      await harness.mount(VIEW_PAGE);
+      await page.evaluate(range => {
+        const { e2e } = window;
+        const viewSource = document.getElementById('small');
+        const options = { observeViewportEntry: false };
+        e2e.create({ ...options, observeSourcesResize: true, scenes: [{ ...range, viewSource, effect: e2e.recorder('observed') }] }).start();
+        e2e.create({ ...options, scenes: [{ ...range, viewSource, effect: e2e.recorder('static') }] }).start();
+      }, range);
+      expect(await harness.last('observed')).toMatchObject({ start: 600, end: 1500, duration: 900 });
+      await harness.waitForDebounce();
+
+      await page.evaluate(() => { document.getElementById('small').style.height = '500px'; });
+      await harness.settle();
+      await harness.scrollTo({ y: 1000 });
+
+      expect(await harness.last('observed')).toMatchObject({ start: 600, end: 1700, duration: 1100, progress: 400 / 1100 });
+      expect(await harness.last('static'), 'not observed, keeps stale range').toMatchObject({ start: 600, end: 1500, progress: 400 / 900 });
     });
-    expect(await harness.last('observed')).toMatchObject({ start: 600, end: 1500 });
+  }
 
-    await page.evaluate(() => { document.getElementById('small').style.height = '500px'; });
-    await harness.settle();
-    await harness.scrollTo({ y: 1000 });
-
-    expect(await harness.last('observed')).toMatchObject({ start: 600, end: 1700 });
-    expect(await harness.last('static'), 'not observed, keeps stale range').toMatchObject({ start: 600, end: 1500 });
-  });
-
-  test('recomputes ranges and re-runs effects when the window resizes with observeViewportResize', async ({ harness, page }) => {
+  test('recomputes ranges and re-applies progress when the window resizes with observeViewportResize', async ({ harness, page }) => {
     await harness.mount(VIEW_PAGE);
     await page.evaluate(() => {
       const { e2e } = window;
@@ -398,7 +309,7 @@ test.describe('dynamic view ranges', () => {
 
     await page.setViewportSize({ width: 800, height: 400 });
 
-    await expect.poll(() => harness.last('scene')).toMatchObject({ start: 800, end: 1500 });
+    await expect.poll(() => harness.last('scene')).toMatchObject({ start: 800, end: 1500, duration: 700, progress: 200 / 700 });
   });
 
   test('recomputes ranges and re-applies progress when content resizes with observeContentResize', async ({ harness, page }) => {
@@ -442,6 +353,27 @@ test.describe('dynamic view ranges', () => {
       document.getElementById('small').style.height = '500px';
       document.getElementById('before').style.height = '1500px';
     });
+    await harness.waitForDebounce();
+
+    expect((await harness.calls('scene')).length).toBe(callsAfterDestroy);
+  });
+
+  test('destroy() cancels a pending debounced range refresh', async ({ harness, page }) => {
+    await harness.mount(VIEW_PAGE);
+    const callsAfterDestroy = await page.evaluate(async () => {
+      const { e2e } = window;
+      const scroller = e2e.create({
+        observeViewportEntry: false,
+        observeContentResize: true,
+        scenes: [{ viewSource: document.getElementById('small'), duration: 'cover', effect: e2e.recorder('scene') }]
+      });
+      scroller.start();
+      // let ResizeObserver deliver its initial notification, which schedules a refresh 100ms later
+      await e2e.frames(2);
+      scroller.destroy();
+      return e2e.calls.scene.length;
+    });
+
     await harness.waitForDebounce();
 
     expect((await harness.calls('scene')).length).toBe(callsAfterDestroy);

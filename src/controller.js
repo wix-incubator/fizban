@@ -101,7 +101,7 @@ export function getController (config) {
   let scrollMetrics = getScrollMetrics(root, horizontal);
 
   let lastP;
-  let viewportObserver, rangesResizeObserver, contentResizeObserver, viewportResizeHandler, scrollportResizeObserver;
+  let viewportObserver, rangesResizeObserver, contentResizeObserver, contentResizeHandler, viewportResizeHandler, scrollportResizeObserver;
   const rangesToObserve = [];
   const scrollRangesToObserve = [];
   const targetToSceneGroup = new Map();
@@ -249,7 +249,8 @@ export function getController (config) {
         }
 
         if (contentTargets.length) {
-          contentResizeObserver = new window.ResizeObserver(debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL));
+          contentResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
+          contentResizeObserver = new window.ResizeObserver(contentResizeHandler);
 
           contentTargets.forEach(target => {
             contentResizeObserver.observe(target, {box: 'border-box'});
@@ -359,7 +360,13 @@ export function getController (config) {
       contentResizeObserver = null;
     }
 
+    if (contentResizeHandler) {
+      contentResizeHandler.cancel();
+      contentResizeHandler = null;
+    }
+
     if (viewportResizeHandler) {
+      viewportResizeHandler.cancel();
       if (scrollportResizeObserver) {
         scrollportResizeObserver.disconnect();
         scrollportResizeObserver = null;

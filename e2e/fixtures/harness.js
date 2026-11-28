@@ -7,6 +7,23 @@ function getScrollTarget (target) {
 }
 
 /**
+ * Firefox and WebKit only accept px and % lengths in Web Animations range offsets, so resolve vh/vw/rem up front.
+ *
+ * @param {string} range
+ * @return {string}
+ */
+function toAbsoluteLengths (range) {
+  const docEl = document.documentElement;
+  const unitSizes = {
+    vh: docEl.clientHeight / 100,
+    vw: docEl.clientWidth / 100,
+    rem: parseFloat(getComputedStyle(docEl).fontSize)
+  };
+
+  return range.replace(/(-?\d*\.?\d+)(vh|vw|rem)\b/g, (_, value, unit) => `${parseFloat(value) * unitSizes[unit]}px`);
+}
+
+/**
  * In-page helpers driven by the Playwright specs through `window.e2e`.
  */
 window.e2e = {
@@ -105,7 +122,7 @@ window.e2e = {
 
     this.native[name] = probe.animate(
       { opacity: [0, 1] },
-      { timeline, rangeStart, rangeEnd, fill: 'both' }
+      { timeline, rangeStart: toAbsoluteLengths(rangeStart), rangeEnd: toAbsoluteLengths(rangeEnd), fill: 'both' }
     );
   },
 
