@@ -10,6 +10,7 @@
     "build": "rollup -c",
     "test": "c8 ava test/*.spec.js -s",
     "test:debug": "ava test/*.spec.js -s",
+    "test:e2e": "playwright test",
     "docs": "documentation build src/Scroll.js -f html -o docs/reference -c documentation.yml",
     "rtfm": "npm run docs && http-server ./docs/reference"
   },
@@ -30,6 +31,7 @@
   },
   "homepage": "https://github.com/wix-incubator/fizban#readme",
   "devDependencies": {
+    "@playwright/test": "^1.62.1",
     "ava": "^6.4.0",
     "c8": "^10.1.3",
     "documentation": "^14.0.3",

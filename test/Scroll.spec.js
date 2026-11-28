@@ -1159,3 +1159,301 @@ test('start :: effect progress :: view ranges :: sceneGroup', t => {
   t.is(progress[0], 1);
   t.is(progress[1], 1);
 });
+
+test('constructor :: normalizes documentElement and scrollingElement to window', t => {
+  const origScrollingElement = window.document.scrollingElement;
+  const mockScrollingEl = { clientHeight: 50, scrollHeight: 1050 };
+  window.document.scrollingElement = mockScrollingEl;
+
+  t.is(new Scroll({ root: window.document.body }).config.root, window);
+  t.is(new Scroll({ root: window.document.documentElement }).config.root, window);
+  t.is(new Scroll({ root: mockScrollingEl }).config.root, window);
+
+  window.document.scrollingElement = origScrollingElement;
+});
+
+test('setupEvent :: registers passive scroll listener', t => {
+  const scroll = new Scroll({
+    root: window,
+    scenes: [{ effect() {}, start: 0, duration: 100 }]
+  });
+
+  scroll.start();
+
+  const [listener] = [...window.eventListeners.scroll];
+  t.deepEqual(window.eventListenerOptions.get(listener), { passive: true });
+
+  scroll.destroy();
+});
+
+test('resetProgress :: only calls scrollTo when x or y is provided', t => {
+  window.resetScrollToCalls();
+
+  const scroll = new Scroll({
+    root: window,
+    scenes: [{ effect() {}, start: 0, duration: 100 }]
+  });
+
+  scroll.start();
+  t.is(window.scrollToCalls, 0);
+
+  scroll.resetProgress({});
+  t.is(window.scrollToCalls, 0);
+
+  scroll.resetProgress({ y: 40 });
+  t.is(window.scrollToCalls, 1);
+  t.is(window.scrollY, 40);
+
+  scroll.destroy();
+});
+
+test('clampToScrollRange :: prevents overscroll bounce from inverting velocity sign', t => {
+  const docEl = window.document.documentElement;
+  const origClientHeight = docEl.clientHeight;
+  const origScrollHeight = docEl.scrollHeight;
+  docEl.clientHeight = 100;
+  docEl.scrollHeight = 1100; // maxScroll = 1000
+
+  const velocities = [];
+  const scroll = new Scroll({
+    root: window,
+    velocityActive: true,
+    velocityMax: 100,
+    clampToScrollRange: true,
+    scenes: [
+      {
+        effect(scene, p, v) {
+          velocities.push({ p, v });
+        },
+        start: 0,
+        end: 1000
+      }
+    ]
+  });
+
+  scroll.start();
+  velocities.length = 0;
+
+  // Scroll down then back up to 0
+  window.scrollTo(0, 100);
+  window.executeAnimationFrame();
+  t.true(velocities.at(-1).v > 0);
+
+  window.scrollTo(0, 0);
+  window.executeAnimationFrame();
+  t.true(velocities.at(-1).v < 0);
+
+  const countAtTop = velocities.length;
+  // Elastic overscroll past top and bounce back to 0
+  window.scrollTo(0, -30);
+  window.executeAnimationFrame();
+  window.scrollTo(0, -10);
+  window.executeAnimationFrame();
+  window.scrollTo(0, 0);
+  window.executeAnimationFrame();
+
+  // No new positive velocity should have been emitted during overscroll bounce
+  t.is(velocities.length, countAtTop);
+  t.is(scroll.progress.p, 0);
+  t.is(scroll.progress.vp, 0);
+
+  // Scroll to bottom (maxScroll = 1000)
+  window.scrollTo(0, 1000);
+  window.executeAnimationFrame();
+  t.true(velocities.at(-1).v > 0);
+
+  const countAtBottom = velocities.length;
+  // Elastic overscroll past bottom and bounce back to 1000
+  window.scrollTo(0, 1040);
+  window.executeAnimationFrame();
+  window.scrollTo(0, 1015);
+  window.executeAnimationFrame();
+  window.scrollTo(0, 1000);
+  window.executeAnimationFrame();
+
+  // No negative velocity should have been emitted during bottom bounce
+  t.is(velocities.length, countAtBottom);
+  t.is(scroll.progress.p, 1000);
+  t.is(scroll.progress.vp, 0);
+
+  scroll.destroy();
+  docEl.clientHeight = origClientHeight;
+  docEl.scrollHeight = origScrollHeight;
+});
+
+test('scrollTimeline :: observeContentResize & observeViewportResize recompute bounds and re-tick with vp=0', async t => {
+  const docEl = window.document.documentElement;
+  const origClientHeight = docEl.clientHeight;
+  const origScrollHeight = docEl.scrollHeight;
+  docEl.clientHeight = 100;
+  docEl.scrollHeight = 1100; // maxScroll = 1000
+  window.resizeObservers.length = 0;
+
+  let lastCall = null;
+  const scroll = new Scroll({
+    root: window,
+    velocityActive: true,
+    observeViewportEntry: false,
+    observeContentResize: true,
+    observeViewportResize: true,
+    clampToScrollRange: true,
+    scenes: [
+      {
+        effect(scene, p, v) {
+          lastCall = { p, v };
+        },
+        start: '50%',
+        end: '100%'
+      }
+    ]
+  });
+
+  scroll.start();
+
+  // Scroll to 500 (50% of 1000 -> progress 0)
+  window.scrollTo(0, 500);
+  window.executeAnimationFrame();
+  t.is(lastCall.p, 0);
+  t.true(lastCall.v > 0);
+
+  // Content shrinks so maxScroll becomes 600 (50% = 300, 100% = 600); stationary at y = 500 -> progress = (500 - 300) / 300
+  docEl.scrollHeight = 700;
+  t.true(window.resizeObservers.length > 0);
+  const contentObserver = window.resizeObservers.at(-1);
+  contentObserver.trigger([]);
+
+  await new Promise(resolve => globalThis.setTimeout(resolve, 130));
+
+  t.is(+lastCall.p.toFixed(3), 0.667);
+  t.is(lastCall.v, 0);
+
+  // Viewport grows so maxScroll becomes 500 (50% = 250, 100% = 500); stationary at y = 500 -> progress = 1
+  docEl.clientHeight = 200;
+  window.eventListeners.resize.forEach(listener => listener());
+
+  await new Promise(resolve => globalThis.setTimeout(resolve, 130));
+
+  t.is(lastCall.p, 1);
+  t.is(lastCall.v, 0);
+
+  scroll.destroy();
+  t.true(contentObserver.disconnected);
+  t.is(window.eventListeners.resize.size, 0);
+
+  docEl.clientHeight = origClientHeight;
+  docEl.scrollHeight = origScrollHeight;
+});
+
+test('clampToScrollRange :: reads scroll metrics only on start, not on every tick', t => {
+  const docEl = window.document.documentElement;
+  const origClientHeight = docEl.clientHeight;
+  const origScrollHeight = docEl.scrollHeight;
+  let scrollHeightReads = 0;
+  docEl.clientHeight = 100;
+  Object.defineProperty(docEl, 'scrollHeight', {
+    configurable: true,
+    get () {
+      scrollHeightReads++;
+      return 1100; // maxScroll = 1000
+    }
+  });
+
+  const scroll = new Scroll({
+    root: window,
+    clampToScrollRange: true,
+    observeViewportEntry: false,
+    scenes: [{ effect() {}, start: 0, end: 1000 }]
+  });
+
+  scroll.start();
+  const readsOnStart = scrollHeightReads;
+  t.true(readsOnStart > 0);
+
+  window.scrollTo(0, 100);
+  window.executeAnimationFrame();
+  window.scrollTo(0, 1200);
+  window.executeAnimationFrame();
+  scroll.resetProgress({ y: 1300 });
+
+  t.is(scrollHeightReads, readsOnStart);
+  t.is(scroll.progress.p, 1000);
+
+  scroll.destroy();
+  Object.defineProperty(docEl, 'scrollHeight', { configurable: true, enumerable: true, writable: true, value: origScrollHeight });
+  docEl.clientHeight = origClientHeight;
+});
+
+test('clampToScrollRange :: re-measures maxScroll on content resize without dynamic ranges', async t => {
+  const docEl = window.document.documentElement;
+  const origClientHeight = docEl.clientHeight;
+  const origScrollHeight = docEl.scrollHeight;
+  docEl.clientHeight = 100;
+  docEl.scrollHeight = 1100; // maxScroll = 1000
+  window.resizeObservers.length = 0;
+
+  const scroll = new Scroll({
+    root: window,
+    clampToScrollRange: true,
+    observeContentResize: true,
+    observeViewportEntry: false,
+    scenes: [{ effect() {}, start: 0, end: 2000 }]
+  });
+
+  scroll.start();
+
+  window.scrollTo(0, 1500);
+  window.executeAnimationFrame();
+  t.is(scroll.progress.p, 1000);
+
+  // content grows so maxScroll becomes 2000
+  docEl.scrollHeight = 2100;
+  window.resizeObservers.at(-1).trigger([]);
+
+  await new Promise(resolve => globalThis.setTimeout(resolve, 130));
+
+  window.scrollTo(0, 1500);
+  window.executeAnimationFrame();
+  t.is(scroll.progress.p, 1500);
+
+  scroll.destroy();
+  docEl.clientHeight = origClientHeight;
+  docEl.scrollHeight = origScrollHeight;
+});
+
+test('observeSourcesResize :: repeated resize of one source keeps other sources cached for refresh', async t => {
+  const elementA = { offsetHeight: 100, offsetTop: 200, offsetParent: { offsetTop: 0 } };
+  const elementB = { offsetHeight: 100, offsetTop: 500, offsetParent: { offsetTop: 0 } };
+  window.resizeObservers.length = 0;
+
+  let progressB = 0;
+  const scroll = new Scroll({
+    root: window,
+    observeViewportEntry: false,
+    observeSourcesResize: true,
+    observeViewportResize: true,
+    scenes: [
+      { effect() {}, duration: 'cover', viewSource: elementA },
+      { effect(s, p) { progressB = p; }, duration: 'cover', viewSource: elementB } // 450 -> 600
+    ]
+  });
+
+  scroll.start();
+
+  window.scrollTo(0, 525);
+  window.executeAnimationFrame();
+  t.is(progressB, 0.5);
+
+  const sourcesObserver = window.resizeObservers[0];
+  sourcesObserver.trigger([{ target: elementA }]);
+  sourcesObserver.trigger([{ target: elementA }]);
+
+  // B moves up, picked up on next full refresh: 350 -> 500
+  elementB.offsetTop = 400;
+  window.eventListeners.resize.forEach(listener => listener());
+
+  await new Promise(resolve => globalThis.setTimeout(resolve, 130));
+
+  t.is(progressB, 1);
+
+  scroll.destroy();
+});

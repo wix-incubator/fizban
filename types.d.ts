@@ -3,7 +3,33 @@ declare type RangeName = 'entry' | 'exit' | 'contain' | 'cover' | 'entry-crossin
 declare type RangeOffset = {
   name?: RangeName;
   offset?: number;
+  add?: string;
 };
+
+declare type ScrollRangeOffset =
+  | number
+  | string
+  | {
+      value?: number;
+      unit?:
+        | 'px'
+        | '%'
+        | 'percentage'
+        | 'vh'
+        | 'vw'
+        | 'lvh'
+        | 'svh'
+        | 'dvh'
+        | 'lvw'
+        | 'svw'
+        | 'dvw'
+        | 'vmin'
+        | 'vmax'
+        | 'rem'
+        | 'em';
+      offset?: number | string;
+      add?: number | string;
+    };
 
 declare type scrollConfig = {
   scenes: ScrollScene[];
@@ -16,17 +42,21 @@ declare type scrollConfig = {
   viewportRootMargin?: string;
   observeViewportResize?: boolean;
   observeSourcesResize?: boolean;
+  observeContentResize?: boolean;
+  clampToScrollRange?: boolean;
   root?: Element | Window;
-}
+  contentRoot?: Element;
+};
 
 declare type ScrollScene = {
-  effect: (scene: ScrollScene, progress: number) => void;
-  start?: RangeOffset;
-  duration?: number | RangeName;
-  end?: RangeOffset;
+  effect: (scene: ScrollScene, progress: number, velocity?: number) => void;
+  start?: RangeOffset | ScrollRangeOffset;
+  duration?: number | RangeName | ScrollRangeOffset;
+  end?: RangeOffset | ScrollRangeOffset;
   disabled?: boolean;
   viewSource?: HTMLElement;
   groupId?: string;
-}
+  destroy?: () => void;
+};
 
 declare module "fizban";

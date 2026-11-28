@@ -3,14 +3,29 @@ const eventListeners = {
   resize: new Set()
 };
 
+const eventListenerOptions = new Map();
+let scrollToCalls = 0;
+
 const _window = {
   eventListeners,
+  eventListenerOptions,
+  get scrollToCalls() {
+    return scrollToCalls;
+  },
+  resetScrollToCalls() {
+    scrollToCalls = 0;
+  },
   scrollX: 0,
   scrollY: 0,
   document: {
     documentElement: {
       clientWidth: 500,
-      clientHeight: 50
+      clientHeight: 50,
+      scrollWidth: 500,
+      scrollHeight: 1050,
+      style: {
+        fontSize: '16px'
+      }
     },
     body: {
       style: {
@@ -19,6 +34,7 @@ const _window = {
     }
   },
   scrollTo(x, y) {
+    scrollToCalls++;
     _window.scrollX = x;
     _window.scrollY = y;
 
@@ -50,11 +66,47 @@ const _window = {
       disconnect() {}
     };
   },
-  addEventListener(eventName, listener) {
+  resizeObservers: [],
+  ResizeObserver: function (fn) {
+    const observed = new Set();
+    let disconnected = false;
+    const instance = {
+      observed,
+      get disconnected() {
+        return disconnected;
+      },
+      trigger(entries = []) {
+        if (!disconnected) {
+          fn(entries);
+        }
+      },
+      observe(target) {
+        observed.add(target);
+      },
+      unobserve(target) {
+        observed.delete(target);
+      },
+      disconnect() {
+        disconnected = true;
+        observed.clear();
+      }
+    };
+    _window.resizeObservers.push(instance);
+    return instance;
+  },
+  setTimeout(fn, delay) {
+    return globalThis.setTimeout(fn, delay);
+  },
+  clearTimeout(id) {
+    return globalThis.clearTimeout(id);
+  },
+  addEventListener(eventName, listener, options) {
     eventListeners[eventName].add(listener);
+    eventListenerOptions.set(listener, options);
   },
   removeEventListener(eventName, listener) {
     eventListeners[eventName].delete(listener);
+    eventListenerOptions.delete(listener);
   },
   getComputedStyle(element) {
     return element?.style || {};
