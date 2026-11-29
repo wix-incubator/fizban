@@ -1,4 +1,4 @@
-const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'overlay']);
+const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'hidden', 'overlay']);
 const SINGLE_VALUE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%|percentage|[lsd]?vh|[lsd]?vw|vmin|vmax|rem|em)?$/i;
 const DYNAMIC_UNIT_RE = /%|percentage|vh|vw|vmin|vmax|rem|em/i;
 
