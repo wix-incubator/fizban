@@ -1,5 +1,10 @@
 import { debounce, defaultTo } from './utilities.js';
 import { getTransformedSceneGroup } from './view.js';
+import {
+  getScrollMetrics,
+  getIsDynamicScrollScene,
+  getTransformedScrollScene
+} from './scrollTimeline.js';
 
 const VIEWPORT_RESIZE_INTERVAL = 100;
 
@@ -60,11 +65,28 @@ function getViewportSize (root, isHorizontal) {
   return isHorizontal ? root.clientWidth : root.clientHeight;
 }
 
-function getAbsoluteOffsetContext () {
-  // TODO: re-calc on viewport resize
+/**
+ * Check whether a scene is driven by a view timeline, i.e. has a viewSource and at least one named range.
+ *
+ * @param {ScrollScene} scene
+ * @return {boolean}
+ */
+function getIsViewRangeScene (scene) {
+  return Boolean(scene.viewSource && (typeof scene.duration === 'string' || scene.start?.name || scene.end?.name));
+}
+
+function getAbsoluteOffsetContext (root) {
+  const docEl = window.document.documentElement;
+  const rootFontSize = parseFloat(window.getComputedStyle?.(docEl)?.fontSize) || 16;
+  const fontSize = (root && root !== window)
+    ? (parseFloat(window.getComputedStyle?.(root)?.fontSize) || rootFontSize)
+    : rootFontSize;
+
   return {
-    viewportWidth: window.document.documentElement.clientWidth,
-    viewportHeight: window.document.documentElement.clientHeight
+    viewportWidth: docEl.clientWidth,
+    viewportHeight: docEl.clientHeight,
+    rootFontSize,
+    fontSize
   };
 }
 
@@ -77,7 +99,7 @@ function getAbsoluteOffsetContext () {
  *
  * @private
  * @param {scrollConfig} config
- * @return {{tick: function, destroy: function}}
+ * @return {{tick: function, destroy: function, clampToScrollRange: function}}
  */
 export function getController (config) {
   const _config = defaultTo(config, DEFAULTS);
@@ -85,11 +107,14 @@ export function getController (config) {
   const horizontal = _config.horizontal;
   const scenesByElement = new WeakMap();
   let viewportSize = getViewportSize(root, horizontal);
+  let absoluteOffsetContext = getAbsoluteOffsetContext(root);
+  let scrollMetrics = getScrollMetrics(root, horizontal);
 
   let lastP;
-  let viewportObserver, rangesResizeObserver, viewportResizeHandler, scrollportResizeObserver;
+  let viewportObserver, rangesResizeObserver, contentResizeObserver, contentResizeHandler, viewportResizeHandler, scrollportResizeObserver;
   const rangesToObserve = [];
-  const absoluteOffsetContext = getAbsoluteOffsetContext()
+  const scrollRangesToObserve = [];
+  const targetToSceneGroup = new Map();
 
   /*
    * Prepare scenes data.
@@ -107,91 +132,135 @@ export function getController (config) {
     },
     {})
   ).flatMap(sceneGroup => {
-    if (sceneGroup.every(scene => (scene.viewSource && (typeof scene.duration === 'string' || scene.start?.name)))) {
-      sceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-      if (_config.observeSourcesResize || _config.observeContentResize) {
-        rangesToObserve.push(sceneGroup);
+    const viewScenes = sceneGroup.filter(getIsViewRangeScene);
+    let transformedViewScenes = [];
+
+    if (viewScenes.length) {
+      transformedViewScenes = getTransformedSceneGroup(viewScenes, root, viewportSize, horizontal, absoluteOffsetContext);
+      if (_config.observeSourcesResize || _config.observeContentResize || _config.observeViewportResize) {
+        rangesToObserve.push(transformedViewScenes);
       }
-    } else {
-      sceneGroup.forEach(scene => {
-        if (scene.end == null) {
-          scene.end = scene.start + scene.duration;
-        }
-        if (scene.duration == null) {
-          scene.duration = scene.end - scene.start;
-        }
-      });
     }
 
-    return sceneGroup;
+    return sceneGroup.map(scene => {
+      if (getIsViewRangeScene(scene)) {
+        return transformedViewScenes[viewScenes.indexOf(scene)];
+      }
+
+      let transformedScene = getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext);
+      if (scene.viewSource) {
+        // viewport entry toggles `disabled` on the user's scene object, so keep its identity
+        transformedScene = Object.assign(scene, transformedScene);
+      }
+      if (getIsDynamicScrollScene(scene) && (_config.observeContentResize || _config.observeViewportResize)) {
+        scrollRangesToObserve.push(transformedScene);
+      }
+      return transformedScene;
+    });
   });
   _config.scenes.forEach((scene, index) => {scene.index = index;});
 
-  if (rangesToObserve.length) {
-    const targetToSceneGroup = new Map();
+  /**
+   * Clamp a scroll position to `[0, maxScroll]` using the cached scroll metrics.
+   *
+   * @param {number} p
+   * @return {number}
+   */
+  function clampToScrollRange (p) {
+    return Math.max(0, Math.min(p, scrollMetrics.maxScroll));
+  }
 
+  /**
+   * Re-measure viewport, scroll metrics, and offset context, and recompute all observed ranges.
+   */
+  function refreshDynamicRanges () {
+    absoluteOffsetContext = getAbsoluteOffsetContext(root);
+    viewportSize = getViewportSize(root, horizontal);
+    scrollMetrics = getScrollMetrics(root, horizontal);
+
+    if (rangesToObserve.length) {
+      const newRanges = rangesToObserve.map(sceneGroup => {
+        const newSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
+        newSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = newSceneGroup[localIndex];});
+
+        return newSceneGroup;
+      });
+
+      // reset cache
+      rangesToObserve.length = 0;
+      rangesToObserve.push(...newRanges);
+      rangesToObserve.forEach(sceneGroup => {
+        targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
+      });
+    }
+
+    scrollRangesToObserve.forEach(scene => {
+      Object.assign(scene, getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext));
+    });
+
+    // re-apply last progress on the new ranges, scroll position itself didn't change
+    if (lastP !== undefined) {
+      const p = lastP;
+      lastP = undefined;
+      tick({ p, vp: 0 });
+    }
+  }
+
+  const shouldObserveScrollMetrics = _config.clampToScrollRange && (_config.observeContentResize || _config.observeViewportResize);
+
+  if (rangesToObserve.length || scrollRangesToObserve.length || shouldObserveScrollMetrics) {
     if (window.ResizeObserver) {
       /*
        * Observe resize of view-timeline subjects.
        */
-      rangesResizeObserver = new window.ResizeObserver(function (entries) {
-        entries.forEach(entry => {
-          const sceneGroup = targetToSceneGroup.get(entry.target);
-          // TODO: try to optimize by using `const {blockSize, inlineSize} = entry.borderBoxSize[0]`
-          const transformedSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-          transformedSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = transformedSceneGroup[localIndex];});
-          // replace the old object from the cache with the new one
-          rangesToObserve.splice(rangesToObserve.indexOf(sceneGroup), 1, transformedSceneGroup);
+      if (rangesToObserve.length) {
+        rangesResizeObserver = new window.ResizeObserver(function (entries) {
+          entries.forEach(entry => {
+            const sceneGroup = targetToSceneGroup.get(entry.target);
+            // TODO: try to optimize by using `const {blockSize, inlineSize} = entry.borderBoxSize[0]`
+            const transformedSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
+            transformedSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = transformedSceneGroup[localIndex];});
+            // replace the old object from the cache with the new one
+            rangesToObserve.splice(rangesToObserve.indexOf(sceneGroup), 1, transformedSceneGroup);
+            targetToSceneGroup.set(entry.target, transformedSceneGroup);
+          });
         });
-      });
 
-      rangesToObserve.forEach(sceneGroup => {
-        rangesResizeObserver.observe(sceneGroup[0].viewSource, {box: 'border-box'});
-        targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
-      });
+        rangesToObserve.forEach(sceneGroup => {
+          rangesResizeObserver.observe(sceneGroup[0].viewSource, {box: 'border-box'});
+          targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
+        });
+      }
 
       /*
        * Observe resize of content root.
        */
-      if (_config.observeContentResize && _config.contentRoot) {
-        const contentResizeObserver = new window.ResizeObserver(debounce(() => {
-          const newRanges = rangesToObserve.map(sceneGroup => {
-            const newSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-            newSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = newSceneGroup[localIndex];});
+      if (_config.observeContentResize) {
+        const contentTargets = [];
+        if (root === window) {
+          if (window.document.documentElement) {
+            contentTargets.push(window.document.documentElement);
+          }
+          if (_config.contentRoot && _config.contentRoot !== window.document.documentElement) {
+            contentTargets.push(_config.contentRoot);
+          }
+        } else if (_config.contentRoot) {
+          contentTargets.push(_config.contentRoot);
+        }
 
-            return newSceneGroup;
+        if (contentTargets.length) {
+          contentResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
+          contentResizeObserver = new window.ResizeObserver(contentResizeHandler);
+
+          contentTargets.forEach(target => {
+            contentResizeObserver.observe(target, {box: 'border-box'});
           });
-
-          // reset cache
-          rangesToObserve.length = 0;
-          rangesToObserve.push(...newRanges);
-          rangesToObserve.forEach(sceneGroup => {
-            targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
-          });
-        }, VIEWPORT_RESIZE_INTERVAL));
-
-        contentResizeObserver.observe(_config.contentRoot, {box: 'border-box'});
+        }
       }
     }
 
     if (_config.observeViewportResize) {
-      viewportResizeHandler = debounce(function () {
-        viewportSize = getViewportSize(root, horizontal);
-
-        const newRanges = rangesToObserve.map(sceneGroup => {
-          const newSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-          newSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = newSceneGroup[localIndex];});
-
-          return newSceneGroup;
-        });
-
-        // reset cache
-        rangesToObserve.length = 0;
-        rangesToObserve.push(...newRanges);
-        rangesToObserve.forEach(sceneGroup => {
-          targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
-        });
-      }, VIEWPORT_RESIZE_INTERVAL);
+      viewportResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
 
       if (root === window) {
         window.addEventListener('resize', viewportResizeHandler);
@@ -286,7 +355,18 @@ export function getController (config) {
       rangesResizeObserver = null;
     }
 
+    if (contentResizeObserver) {
+      contentResizeObserver.disconnect();
+      contentResizeObserver = null;
+    }
+
+    if (contentResizeHandler) {
+      contentResizeHandler.cancel();
+      contentResizeHandler = null;
+    }
+
     if (viewportResizeHandler) {
+      viewportResizeHandler.cancel();
       if (scrollportResizeObserver) {
         scrollportResizeObserver.disconnect();
         scrollportResizeObserver = null;
@@ -302,6 +382,7 @@ export function getController (config) {
    */
   return {
     tick,
-    destroy
+    destroy,
+    clampToScrollRange
   };
 }

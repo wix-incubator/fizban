@@ -2,4 +2,7 @@ node_modules/
 package-lock.json
 .idea/
 coverage/
+test-results/
+playwright-report/
+blob-report/
 .DS_Store

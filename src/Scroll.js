@@ -9,7 +9,8 @@ const DEFAULTS = {
   transitionFriction: 0.9,
   transitionEpsilon: 1,
   velocityActive: false,
-  velocityMax: 1
+  velocityMax: 1,
+  clampToScrollRange: false
 };
 
 /**
@@ -41,10 +42,16 @@ export class Scroll {
 
     this._lerpFrameId = 0;
     this.effect = null;
-    const isDocumentRoot = (!this.config.root || this.config.root === window.document.body);
-    // if no root or root is document.body then use window
+    const doc = window.document;
+    const isDocumentRoot = (
+      !this.config.root ||
+      this.config.root === doc.body ||
+      this.config.root === doc.documentElement ||
+      this.config.root === doc.scrollingElement
+    );
+    // if no root or root is document root element then use window
     this.config.root = isDocumentRoot ? window : this.config.root;
-    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? window.document.body : this.config.root.firstElementChild);
+    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? doc.body : this.config.root.firstElementChild);
     this.config.resetProgress = this.config.resetProgress || this.resetProgress.bind(this);
 
     this._measure = this.config.measure || (() => {
@@ -90,7 +97,10 @@ export class Scroll {
     const root = this.config.root;
     const x = scrollPosition.x || scrollPosition.x === 0 ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
     const y = scrollPosition.y || scrollPosition.y === 0 ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
-    const p = this.config.horizontal ? x : y;
+    let p = this.config.horizontal ? x : y;
+    if (this.config.clampToScrollRange && this.effect) {
+      p = this.effect.clampToScrollRange(p);
+    }
     this.progress.p = p;
     this.progress.prevP = p;
     this.progress.vp = 0;
@@ -101,7 +111,7 @@ export class Scroll {
       this.currentProgress.vp = 0;
     }
 
-    if (scrollPosition) {
+    if (scrollPosition && ('x' in scrollPosition || 'y' in scrollPosition)) {
       this.config.root.scrollTo(x, y);
     }
   }
@@ -113,6 +123,10 @@ export class Scroll {
    */
   tick (clearLerpFrame) {
     const hasLerp = this.config.transitionActive;
+
+    if (this.config.clampToScrollRange) {
+      this.progress.p = this.effect.clampToScrollRange(this.progress.p);
+    }
 
     // if transition is active interpolate to next point
     if (hasLerp) {
@@ -162,7 +176,7 @@ export class Scroll {
    */
   setupEvent () {
     this.removeEvent();
-    this.config.root.addEventListener('scroll', this._trigger);
+    this.config.root.addEventListener('scroll', this._trigger, { passive: true });
   }
 
   /**
@@ -202,6 +216,7 @@ export class Scroll {
  * @property {boolean} [observeViewportResize] whether to observe resize of the layout viewport. Defaults to `false`.
  * @property {boolean} [observeSourcesResize] whether to observe resize of view-timeline source elements. Defaults to `false`.
  * @property {boolean} [observeContentResize] whether to observe resize of content root of the scroll container. Defaults to `false`.
+ * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on resize when `observeContentResize` or `observeViewportResize` are on. Defaults to `false`.
  * @property {Element|Window} [root] the scrollable element, defaults to window.
  * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element.
  */
@@ -248,4 +263,18 @@ export class Scroll {
  * @typedef {Object} AbsoluteOffsetContext
  * @property {number} viewportWidth
  * @property {number} viewportHeight
+ * @property {number} [rootFontSize]
+ * @property {number} [fontSize]
+ */
+
+/**
+ * @typedef {number|string|{value?: number, unit?: string, offset?: number|string, add?: number|string}} ScrollRangeOffset
+ * @desc A scroll-timeline offset: pixels as number, a CSS length/percentage/calc() string, or an object of value and unit.
+ */
+
+/**
+ * @typedef {Object} ScrollMetrics
+ * @property {number} viewportSize
+ * @property {number} scrollSize
+ * @property {number} maxScroll
  */
