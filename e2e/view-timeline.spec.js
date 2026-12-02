@@ -133,6 +133,58 @@ test.describe('view timeline ranges', () => {
     expectNativeParity(await harness.sample({ positions: positionsUpTo(3600, 48), names: cases.map(({ name }) => name) }));
   });
 
+  test('resolves a named end range with a pixel start', async ({ harness, page }) => {
+    await harness.mount(VIEW_PAGE);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      e2e.create({
+        observeViewportEntry: false,
+        scenes: [{ viewSource: document.getElementById('small'), start: 400, end: { name: 'exit', offset: 100 }, effect: e2e.recorder('scene') }]
+      }).start();
+    });
+    await harness.scrollTo({ y: 950 });
+
+    expect(await harness.last('scene')).toMatchObject({ start: 400, end: 1500, duration: 1100, progress: 0.5 });
+  });
+
+  test('resolves view ranges in a group mixed with pixel scenes', async ({ harness, page }) => {
+    await harness.mount(VIEW_PAGE);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      const viewSource = document.getElementById('small');
+      e2e.create({
+        observeViewportEntry: false,
+        scenes: [
+          { groupId: 'mixed', viewSource, duration: 'cover', effect: e2e.recorder('ranged') },
+          { groupId: 'mixed', viewSource, start: 0, duration: 2000, effect: e2e.recorder('pixels') }
+        ]
+      }).start();
+    });
+    await harness.scrollTo({ y: 1000 });
+
+    expect(await harness.last('ranged')).toMatchObject({ start: 600, end: 1500, progress: 400 / 900 });
+    expect(await harness.last('pixels')).toMatchObject({ start: 0, end: 2000, progress: 0.5 });
+  });
+
+  test('resolves scroll offsets of scenes that use viewSource only for viewport entry', async ({ harness, page }) => {
+    await harness.mount(VIEW_PAGE);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      const viewSource = document.getElementById('small');
+      e2e.create({
+        observeViewportEntry: false,
+        scenes: [
+          { viewSource, start: '100vh', end: '200vh', effect: e2e.recorder('units') },
+          { viewSource, start: 1800, effect: e2e.recorder('open-ended') }
+        ]
+      }).start();
+    });
+    await harness.scrollTo({ y: 900 });
+
+    expect(await harness.last('units')).toMatchObject({ start: 600, end: 1200, progress: 0.5 });
+    expect(await harness.last('open-ended')).toMatchObject({ start: 1800, end: 3600, duration: 1800 });
+  });
+
   test('measures subjects nested in positioned ancestors', async ({ harness, page }) => {
     await requireNativeTimelines(harness);
     await harness.mount(`
