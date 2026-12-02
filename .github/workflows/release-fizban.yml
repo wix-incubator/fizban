@@ -1,0 +1,147 @@
+name: Fizban - Bump Version and Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: 'Source branch for deploy preview (leave empty for regular release from master)'
+        required: false
+        default: ''
+        type: string
+      version_strategy:
+        type: choice
+        description: Version strategy
+        options:
+          - prerelease
+          - premajor
+          - preminor
+          - prepatch
+          - major
+          - minor
+          - patch
+      dry_run:
+        description: 'Dry run (preview only)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write # REQUIRED for npm Trusted Publishing
+  contents: write
+  pull-requests: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.event.inputs.source_branch || github.ref }}
+
+      - name: Create and checkout release branch
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        id: release_branch
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          if [ -n "${{ github.event.inputs.source_branch }}" ]; then
+            BRANCH_NAME="release-dp"
+          else
+            BRANCH_NAME="release"
+          fi
+          echo "name=$BRANCH_NAME" >> $GITHUB_OUTPUT
+          git checkout -b "$BRANCH_NAME"
+          git push -u origin "$BRANCH_NAME"
+
+      - name: Setup Node with trusted publishing
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      # ---- BUMP VERSION ----
+
+      - name: Set deploy preview version
+        if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch != '' }}
+        run: |
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
+          BASE_VERSION=$(echo "$CURRENT_VERSION" | sed 's/-.*//')
+          TIMESTAMP=$(date +%Y%m%d%H%M%S)
+          DP_VERSION="${BASE_VERSION}-dp.${TIMESTAMP}"
+          npm version "$DP_VERSION" --no-git-tag-version
+
+      - name: Bump version
+        if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' }}
+        run: npm version ${{ github.event.inputs.version_strategy }} --no-git-tag-version
+
+      - name: Get new version
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        id: get_version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Commit and push version bump
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add .
+          git commit -m "chore: bump fizban to ${{ steps.get_version.outputs.version }}"
+          TAG="fizban@${{ steps.get_version.outputs.version }}"
+          git tag -a "$TAG" -m "chore: release fizban ${{ steps.get_version.outputs.version }}"
+          git push origin ${{ steps.release_branch.outputs.name }}
+          git push origin "$TAG"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # ---- CREATE PULL REQUEST ----
+
+      - name: Create Pull Request
+        if: ${{ github.event.inputs.dry_run == 'false' }}
+        id: create_pr
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { data: pr } = await github.rest.pulls.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `chore: bump fizban to ${{ steps.get_version.outputs.version }}`,
+              head: '${{ steps.release_branch.outputs.name }}',
+              base: '${{ github.event.inputs.source_branch || 'master' }}',
+              body: 'Automated version bump and release PR',
+              maintainer_can_modify: true
+            });
+
+            return pr.number;
+
+      # ---- PUBLISH WITH TRUSTED PUBLISHING ----
+
+      - name: npm publish deploy preview (trusted)
+        if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch != '' }}
+        run: npm publish --tag dp --provenance --access=public
+
+      - name: npm publish RC (trusted)
+        if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' && (github.event.inputs.version_strategy == 'prerelease' || github.event.inputs.version_strategy == 'premajor' || github.event.inputs.version_strategy == 'preminor' || github.event.inputs.version_strategy == 'prepatch') }}
+        run: npm publish --tag next --provenance --access=public
+
+      - name: npm publish Stable (trusted)
+        if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' && (github.event.inputs.version_strategy == 'major' || github.event.inputs.version_strategy == 'minor' || github.event.inputs.version_strategy == 'patch') }}
+        run: npm publish --tag latest --provenance --access=public
