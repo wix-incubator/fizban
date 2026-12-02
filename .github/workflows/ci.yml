@@ -29,19 +29,22 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: yarn
+
+      - name: Enable Corepack
+        run: corepack enable
 
       - name: Install dependencies
-        run: npm install
+        run: NPQ_PKG_MGR=yarn npx npq install
 
       - name: Build
-        run: npm run build
+        run: yarn build
 
       - name: Test
-        run: npm test
+        run: yarn test
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps
 
       - name: End-to-end tests
-        run: npm run test:e2e
+        run: yarn test:e2e
