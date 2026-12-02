@@ -12,7 +12,7 @@
     "test:debug": "ava test/*.spec.js -s",
     "test:e2e": "playwright test",
     "docs": "documentation build src/Scroll.js -f html -o docs/reference -c documentation.yml",
-    "rtfm": "npm run docs && http-server ./docs/reference"
+    "rtfm": "yarn docs && http-server ./docs/reference"
   },
   "repository": {
     "type": "git",
@@ -30,6 +30,7 @@
     "url": "https://github.com/wix-incubator/fizban/issues"
   },
   "homepage": "https://github.com/wix-incubator/fizban#readme",
+  "packageManager": "yarn@4.19.0",
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "ava": "^6.4.0",
