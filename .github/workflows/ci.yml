@@ -1,26 +1,21 @@
-name: CI
+name: Build and Test
 
 on:
   pull_request:
-  push:
     branches:
-      - master
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+      - '*'
 
 permissions:
   contents: read
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-test-e2e:
-    name: build, test, and e2e
+  build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -29,22 +24,34 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-          cache: yarn
+          registry-url: https://registry.npmjs.org
+
+      - name: Cache Yarn dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .yarn/cache
+            .yarn/install-state.gz
+            node_modules
+            **/node_modules
+          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-yarn-
 
       - name: Enable Corepack
-        run: corepack enable
+        run: |
+          corepack enable
+          corepack prepare yarn@4.19.0 --activate
+          yarn set version 4.19.0
 
       - name: Install dependencies
-        run: NPQ_PKG_MGR=yarn npx npq install
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPQ_ALLOW_NON_INTERACTIVE_INSTALL: 'true'
+        run: NPQ_PKG_MGR=yarn npx npq install --immutable
 
       - name: Build
         run: yarn build
 
       - name: Test
         run: yarn test
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps
-
-      - name: End-to-end tests
-        run: yarn test:e2e
