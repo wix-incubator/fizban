@@ -30,9 +30,6 @@ permissions:
   contents: write
   pull-requests: write
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -41,7 +38,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # full history for yarn version
           token: ${{ secrets.GITHUB_TOKEN }}
           ref: ${{ github.event.inputs.source_branch || github.ref }}
 
@@ -64,13 +61,18 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-          cache: yarn
           registry-url: https://registry.npmjs.org
 
-      - name: Enable Corepack
-        run: corepack enable
+      - name: Set up Yarn
+        run: |
+          corepack enable
+          corepack prepare yarn@4.19.0 --activate
+          yarn set version 4.19.0
 
       - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPQ_ALLOW_NON_INTERACTIVE_INSTALL: 'true'
         run: NPQ_PKG_MGR=yarn npx npq install
 
       - name: Build
@@ -88,11 +90,11 @@ jobs:
           BASE_VERSION=$(echo "$CURRENT_VERSION" | sed 's/-.*//')
           TIMESTAMP=$(date +%Y%m%d%H%M%S)
           DP_VERSION="${BASE_VERSION}-dp.${TIMESTAMP}"
-          npm version "$DP_VERSION" --no-git-tag-version
+          yarn version "$DP_VERSION"
 
       - name: Bump version
         if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' }}
-        run: npm version ${{ github.event.inputs.version_strategy }} --no-git-tag-version
+        run: yarn version ${{ github.event.inputs.version_strategy }}
 
       - name: Get new version
         if: ${{ github.event.inputs.dry_run == 'false' }}
@@ -138,14 +140,14 @@ jobs:
 
       # ---- PUBLISH WITH TRUSTED PUBLISHING ----
 
-      - name: npm publish deploy preview (trusted)
+      - name: npm publish fizban deploy preview (trusted)
         if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch != '' }}
         run: npm publish --tag dp --provenance --access=public
 
-      - name: npm publish RC (trusted)
+      - name: npm publish fizban RC (trusted)
         if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' && (github.event.inputs.version_strategy == 'prerelease' || github.event.inputs.version_strategy == 'premajor' || github.event.inputs.version_strategy == 'preminor' || github.event.inputs.version_strategy == 'prepatch') }}
         run: npm publish --tag next --provenance --access=public
 
-      - name: npm publish Stable (trusted)
+      - name: npm publish fizban Stable (trusted)
         if: ${{ github.event.inputs.dry_run == 'false' && github.event.inputs.source_branch == '' && (github.event.inputs.version_strategy == 'major' || github.event.inputs.version_strategy == 'minor' || github.event.inputs.version_strategy == 'patch') }}
         run: npm publish --tag latest --provenance --access=public
