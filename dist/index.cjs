@@ -481,7 +481,7 @@ function getTransformedSceneGroup (scenes, root, viewportSize, isHorizontal, abs
   return transformedScenes;
 }
 
-const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'overlay']);
+const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'hidden', 'overlay']);
 const SINGLE_VALUE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%|percentage|[lsd]?vh|[lsd]?vw|vmin|vmax|rem|em)?$/i;
 const DYNAMIC_UNIT_RE = /%|percentage|vh|vw|vmin|vmax|rem|em/i;
 
@@ -909,6 +909,16 @@ function getViewportSize (root, isHorizontal) {
   return isHorizontal ? root.clientWidth : root.clientHeight;
 }
 
+/**
+ * Check whether a scene is driven by a view timeline, i.e. has a viewSource and at least one named range.
+ *
+ * @param {ScrollScene} scene
+ * @return {boolean}
+ */
+function getIsViewRangeScene (scene) {
+  return Boolean(scene.viewSource && (typeof scene.duration === 'string' || scene.start?.name || scene.end?.name));
+}
+
 function getAbsoluteOffsetContext (root) {
   const docEl = window.document.documentElement;
   const rootFontSize = parseFloat(window.getComputedStyle?.(docEl)?.fontSize) || 16;
@@ -966,32 +976,31 @@ function getController (config) {
     },
     {})
   ).flatMap(sceneGroup => {
-    if (sceneGroup.every(scene => (scene.viewSource && (typeof scene.duration === 'string' || scene.start?.name)))) {
-      sceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-      if (_config.observeSourcesResize || _config.observeContentResize || _config.observeViewportResize) {
-        rangesToObserve.push(sceneGroup);
-      }
-    } else {
-      sceneGroup = sceneGroup.map(scene => {
-        if (!scene.viewSource) {
-          const transformedScene = getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext);
-          if (getIsDynamicScrollScene(scene) && (_config.observeContentResize || _config.observeViewportResize)) {
-            scrollRangesToObserve.push(transformedScene);
-          }
-          return transformedScene;
-        }
+    const viewScenes = sceneGroup.filter(getIsViewRangeScene);
+    let transformedViewScenes = [];
 
-        if (scene.end == null) {
-          scene.end = scene.start + scene.duration;
-        }
-        if (scene.duration == null) {
-          scene.duration = scene.end - scene.start;
-        }
-        return scene;
-      });
+    if (viewScenes.length) {
+      transformedViewScenes = getTransformedSceneGroup(viewScenes, root, viewportSize, horizontal, absoluteOffsetContext);
+      if (_config.observeSourcesResize || _config.observeContentResize || _config.observeViewportResize) {
+        rangesToObserve.push(transformedViewScenes);
+      }
     }
 
-    return sceneGroup;
+    return sceneGroup.map(scene => {
+      if (getIsViewRangeScene(scene)) {
+        return transformedViewScenes[viewScenes.indexOf(scene)];
+      }
+
+      let transformedScene = getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext);
+      if (scene.viewSource) {
+        // viewport entry toggles `disabled` on the user's scene object, so keep its identity
+        transformedScene = Object.assign(scene, transformedScene);
+      }
+      if (getIsDynamicScrollScene(scene) && (_config.observeContentResize || _config.observeViewportResize)) {
+        scrollRangesToObserve.push(transformedScene);
+      }
+      return transformedScene;
+    });
   });
   _config.scenes.forEach((scene, index) => {scene.index = index;});
 
@@ -1029,18 +1038,9 @@ function getController (config) {
       });
     }
 
-    if (scrollRangesToObserve.length) {
-      const newScrollRanges = scrollRangesToObserve.map(scene => {
-        const transformedScene = getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext);
-        _config.scenes[scene.index] = transformedScene;
-
-        return transformedScene;
-      });
-
-      // reset cache
-      scrollRangesToObserve.length = 0;
-      scrollRangesToObserve.push(...newScrollRanges);
-    }
+    scrollRangesToObserve.forEach(scene => {
+      Object.assign(scene, getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext));
+    });
 
     // re-apply last progress on the new ranges, scroll position itself didn't change
     if (lastP !== undefined) {
