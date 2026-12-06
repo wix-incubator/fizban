@@ -39,7 +39,7 @@ test('resolveScrollSource :: nearest finds closest scrollable ancestor', t => {
     parentElement: window.document.body
   };
   const parent = {
-    style: { overflowY: 'hidden', overflowX: 'visible' },
+    style: { overflowY: 'visible', overflowX: 'visible' },
     parentElement: grandParent
   };
   const child = {
