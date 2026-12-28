@@ -420,3 +420,87 @@ test.serial('observeContentResize :: starts observing once a dynamic scene is ad
   t.is(window.resizeObservers.length, 1);
   scroll.destroy();
 });
+
+/*
+ * RTL
+ */
+
+test.serial('horizontal :: progress is the logical position on an RTL element root', t => {
+  const root = createElementRoot();
+  root.clientWidth = 100;
+  root.scrollWidth = 1100;
+  root.style.direction = 'rtl';
+  const calls = [];
+  const scroll = new Scroll({
+    root,
+    horizontal: true,
+    velocityActive: true,
+    clampToScrollRange: true,
+    observeViewportEntry: false,
+    scenes: [{ effect (s, p, v) { calls.push({ p, v }); }, start: 0, end: 1000 }]
+  });
+
+  scroll.start();
+  t.deepEqual(scroll.progress, { p: 0, prevP: 0, vp: 0 });
+
+  root.scrollTo(-250, 0);
+  window.executeAnimationFrame();
+  t.is(scroll.progress.p, 250);
+  t.is(calls.at(-1).p, 0.25);
+  t.true(calls.at(-1).v > 0);
+
+  root.scrollTo(-100, 0);
+  window.executeAnimationFrame();
+  t.is(calls.at(-1).p, 0.1);
+  t.true(calls.at(-1).v < 0);
+
+  // an elastic overscroll past the start edge is positive, and is clamped
+  root.scrollTo(20, 0);
+  window.executeAnimationFrame();
+  t.is(scroll.progress.p, 0);
+
+  scroll.resetProgress({ x: -400 });
+  t.is(root.scrollLeft, -400);
+  t.is(scroll.progress.p, 400);
+  scroll.destroy();
+});
+
+test.serial('horizontal :: reads the direction of the document root for the window', t => {
+  const docEl = window.document.documentElement;
+  docEl.style.direction = 'rtl';
+  const scroll = new Scroll({ root: window, horizontal: true, scenes: [] });
+
+  window.scrollX = -120;
+  scroll.start();
+  t.is(scroll.progress.p, 120);
+
+  docEl.style.direction = 'ltr';
+  scroll.refresh();
+  window.scrollTo(120, 0);
+  scroll.measure();
+  t.is(scroll.progress.p, 120);
+
+  scroll.destroy();
+  delete docEl.style.direction;
+  window.scrollX = 0;
+});
+
+test.serial('vertical :: the direction is not read and does not change progress', t => {
+  const root = createElementRoot();
+  let reads = 0;
+  Object.defineProperty(root.style, 'direction', {
+    configurable: true,
+    get () {
+      reads++;
+      return 'rtl';
+    }
+  });
+  const scroll = new Scroll({ root, observeViewportEntry: false, scenes: [] });
+
+  root.scrollTop = 300;
+  scroll.start();
+
+  t.is(scroll.progress.p, 300);
+  t.is(reads, 0);
+  scroll.destroy();
+});

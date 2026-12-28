@@ -41,6 +41,8 @@ export class Scroll {
     };
 
     this._lerpFrameId = 0;
+    // -1 on an RTL horizontal axis, whose physical position runs from 0 to negative
+    this._directionSign = 1;
     this.effect = null;
     const isDocumentRoot = getIsDocumentRoot(this.config.root);
     // if no root or root is document root element then use window
@@ -52,7 +54,7 @@ export class Scroll {
       const root = this.config.root;
       // get current scroll position from window or element
       this.progress.p = this.config.horizontal
-        ? root.scrollX || root.scrollLeft || 0
+        ? this._toLogicalPosition(root.scrollX || root.scrollLeft || 0)
         : root.scrollY || root.scrollTop || 0;
     });
 
@@ -105,7 +107,7 @@ export class Scroll {
       // get current scroll position (support window, element) for the axis that isn't given
       x = hasX ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
       y = hasY ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
-      p = this.config.horizontal ? x : y;
+      p = this.config.horizontal ? this._toLogicalPosition(x) : y;
     }
     else {
       this.measure();
@@ -157,7 +159,10 @@ export class Scroll {
    * observed, and re-apply the current progress.
    */
   refresh () {
-    this.effect?.refresh();
+    if (this.effect) {
+      this._directionSign = this._getDirectionSign();
+      this.effect.refresh();
+    }
   }
 
   /**
@@ -247,7 +252,33 @@ export class Scroll {
    */
   setupEffect () {
     this.removeEffect();
+    this._directionSign = this._getDirectionSign();
     this.effect = getController(this.config);
+  }
+
+  /**
+   * @private
+   * @return {number} -1 if the axis is the horizontal one of an RTL root, otherwise 1
+   */
+  _getDirectionSign () {
+    if (!this.config.horizontal) {
+      return 1;
+    }
+
+    const root = this.config.root;
+    const element = root === window ? window.document.documentElement : root;
+    return window.getComputedStyle(element)?.direction === 'rtl' ? -1 : 1;
+  }
+
+  /**
+   * The logical position of a physical one on the scroll axis: an RTL horizontal axis runs from 0 to negative.
+   *
+   * @private
+   * @param {number} position
+   * @return {number}
+   */
+  _toLogicalPosition (position) {
+    return position * this._directionSign || 0;
   }
 
   /**
@@ -262,7 +293,7 @@ export class Scroll {
 /**
  * @typedef {object} scrollConfig
  * @property {ScrollScene[]} scenes list of effect scenes to perform during scroll.
- * @property {boolean} [horizontal] whether to use the horizontal axis. Defaults to `false`.
+ * @property {boolean} [horizontal] whether to use the horizontal axis. Defaults to `false`. On an RTL root (by its `direction`, read on `setupEffect()` and `refresh()`) progress is the logical position, from 0 at the start edge, while `resetProgress()` takes physical positions as `scrollTo()` does.
  * @property {boolean} [transitionActive] whether to animate effect progress.
  * @property {number} [transitionFriction] between 0 to 1, amount of friction effect in the transition. 1 being no movement and 0 as no friction. Defaults to 0.4.
  * @property {boolean} [velocityActive] whether to calculate velocity with progress.
@@ -272,7 +303,7 @@ export class Scroll {
  * @property {boolean} [observeViewportResize] whether to observe resize of the layout viewport. Defaults to `false`.
  * @property {boolean} [observeSourcesResize] whether to observe resize of view-timeline source elements. Defaults to `false`.
  * @property {boolean} [observeContentResize] whether to observe resize of the scroll container's content: the content root if given, otherwise the document's root and body for the window, or all children of an element root, including ones added later. Defaults to `false`.
- * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on resize when `observeContentResize` or `observeViewportResize` are on. Defaults to `false`.
+ * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on `refresh()` and on resize when `observeContentResize` or `observeViewportResize` are on, so it's never read on a scroll frame. Defaults to `false`.
  * @property {Element|Window} [root] the scrollable element, defaults to window.
  * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element. Given for an element root, only it is observed for content resize, instead of all of the root's children.
  * @property {function(): void} [measure] reads the scroll position into the instance's `progress.p`, replacing the default read of the root's scroll position. Used on every scroll frame and when progress is reset without a position.
