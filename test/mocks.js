@@ -68,13 +68,47 @@ const _window = {
   },
   intersections: [],
   intersectionEntries: [],
+  intersectionObservers: [],
   IntersectionObserver: function (fn) {
     window.intersections.push(fn);
-
-    return {
-      observe() {},
-      disconnect() {}
+    const observed = new Set();
+    const instance = {
+      observed,
+      observe(target) {
+        observed.add(target);
+      },
+      unobserve(target) {
+        observed.delete(target);
+      },
+      disconnect() {
+        observed.clear();
+      }
     };
+    _window.intersectionObservers.push(instance);
+    return instance;
+  },
+  mutationObservers: [],
+  MutationObserver: function (fn) {
+    let disconnected = false;
+    const instance = {
+      targets: [],
+      get disconnected() {
+        return disconnected;
+      },
+      trigger(mutations) {
+        if (!disconnected) {
+          fn(mutations);
+        }
+      },
+      observe(target, options) {
+        instance.targets.push({ target, options });
+      },
+      disconnect() {
+        disconnected = true;
+      }
+    };
+    _window.mutationObservers.push(instance);
+    return instance;
   },
   resizeObservers: [],
   ResizeObserver: function (fn) {

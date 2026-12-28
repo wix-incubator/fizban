@@ -131,6 +131,36 @@ export class Scroll {
   }
 
   /**
+   * Add scenes to a running instance, resolving only their offsets, and run them at the current progress.
+   * Before `start()` they're only added to `config.scenes`.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  addScenes (scenes) {
+    this.config.scenes = (this.config.scenes || []).concat(scenes);
+    this.effect?.addScenes(scenes);
+  }
+
+  /**
+   * Remove scenes from the instance, calling their `destroy()` if it's running.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  removeScenes (scenes) {
+    const removed = new Set(scenes);
+    this.config.scenes = (this.config.scenes || []).filter(scene => !removed.has(scene));
+    this.effect?.removeScenes(scenes);
+  }
+
+  /**
+   * Re-measure the viewport, the scroll range and every scene's offsets, e.g. after a layout change that isn't
+   * observed, and re-apply the current progress.
+   */
+  refresh () {
+    this.effect?.refresh();
+  }
+
+  /**
    * Handle animation frame work.
    *
    * @param {boolean} [clearLerpFrame] whether to cancel an existing lerp frame
@@ -241,10 +271,10 @@ export class Scroll {
  * @property {boolean} [viewportRootMargin] `rootMargin` option to be used for viewport observation. Defaults to `'7% 7%'`.
  * @property {boolean} [observeViewportResize] whether to observe resize of the layout viewport. Defaults to `false`.
  * @property {boolean} [observeSourcesResize] whether to observe resize of view-timeline source elements. Defaults to `false`.
- * @property {boolean} [observeContentResize] whether to observe resize of content root of the scroll container. Defaults to `false`.
+ * @property {boolean} [observeContentResize] whether to observe resize of the scroll container's content: the content root if given, otherwise the document's root and body for the window, or all children of an element root, including ones added later. Defaults to `false`.
  * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on resize when `observeContentResize` or `observeViewportResize` are on. Defaults to `false`.
  * @property {Element|Window} [root] the scrollable element, defaults to window.
- * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element.
+ * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element. Given for an element root, only it is observed for content resize, instead of all of the root's children.
  * @property {function(): void} [measure] reads the scroll position into the instance's `progress.p`, replacing the default read of the root's scroll position. Used on every scroll frame and when progress is reset without a position.
  * @property {function(): void} [resetProgress] resets the instance's progress on `start()`. Defaults to the instance's `resetProgress()`.
  */

@@ -23,7 +23,8 @@ test.describe('module exports', () => {
       const scroll = window.e2e.create({ scenes: [] });
       const methods = [
         'start', 'pause', 'destroy', 'resetProgress', 'tick', 'lerp',
-        'setupEvent', 'removeEvent', 'setupEffect', 'removeEffect'
+        'setupEvent', 'removeEvent', 'setupEffect', 'removeEffect',
+        'measure', 'refresh', 'addScenes', 'removeScenes'
       ];
 
       return {
