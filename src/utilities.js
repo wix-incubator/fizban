@@ -44,21 +44,33 @@ function lerp (a, b, t, e) {
  * Keeps the arguments from last call, even if that call gets ignored.
  *
  * @param {function} fn function to throttle
- * @return {(function(): void)}
+ * @return {function & {cancel: function(): void}}
  */
 function frameThrottle (fn) {
+  let frameId = 0;
   let throttled = false;
 
-  return function () {
+  function throttle () {
     if (!throttled) {
       throttled = true;
 
-      window.requestAnimationFrame(() => {
+      frameId = window.requestAnimationFrame(() => {
         throttled = false;
+        frameId = 0;
         fn();
       });
     }
+  }
+
+  throttle.cancel = function () {
+    if (throttled) {
+      window.cancelAnimationFrame(frameId);
+      throttled = false;
+      frameId = 0;
+    }
   };
+
+  return throttle;
 }
 
 /**

@@ -5,6 +5,7 @@ const eventListeners = {
 
 const eventListenerOptions = new Map();
 let scrollToCalls = 0;
+let animationFrameId = 0;
 
 const _window = {
   eventListeners,
@@ -42,7 +43,16 @@ const _window = {
   },
   animationFrameHandlers: [],
   requestAnimationFrame(fn) {
-    _window.animationFrameHandlers.push(fn);
+    const handler = time => fn(time);
+    handler.id = ++animationFrameId;
+    _window.animationFrameHandlers.push(handler);
+    return handler.id;
+  },
+  cancelAnimationFrame(id) {
+    const index = _window.animationFrameHandlers.findIndex(handler => handler.id === id);
+    if (index !== -1) {
+      _window.animationFrameHandlers.splice(index, 1);
+    }
   },
   executeAnimationFrame(prevTime = 0) {
     const time = prevTime + 1;

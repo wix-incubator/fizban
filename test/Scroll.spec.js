@@ -1457,3 +1457,71 @@ test('observeSourcesResize :: repeated resize of one source keeps other sources 
 
   scroll.destroy();
 });
+test('destroy :: cancels the frame queued by a scroll event', t => {
+  let calls = 0;
+  const scroll = new Scroll({
+    root: window,
+    scenes: [{ effect() { calls++; }, start: 0, duration: 500 }]
+  });
+
+  scroll.start();
+  calls = 0;
+
+  window.scrollTo(0, 100);
+  t.is(window.animationFrameHandlers.length, 1);
+
+  scroll.destroy();
+
+  t.is(window.animationFrameHandlers.length, 0);
+  t.notThrows(() => window.executeAnimationFrame());
+  t.is(calls, 0);
+});
+
+test('pause :: cancels the queued frame and lets the next scroll queue a new one', t => {
+  let progress = 0;
+  const scroll = new Scroll({
+    root: window,
+    scenes: [{ effect(scene, p) { progress = p; }, start: 0, duration: 500 }]
+  });
+
+  scroll.start();
+  window.scrollTo(0, 100);
+  scroll.pause();
+  t.is(window.animationFrameHandlers.length, 0);
+
+  scroll.setupEvent();
+  window.scrollTo(0, 250);
+  window.executeAnimationFrame();
+
+  t.is(progress, 0.5);
+  scroll.destroy();
+});
+
+test('destroy :: cancels a pending transition frame', t => {
+  const scroll = new Scroll({
+    root: window,
+    transitionActive: true,
+    scenes: [{ effect() {}, start: 0, duration: 500 }]
+  });
+
+  scroll.start();
+  window.scrollTo(0, 300);
+  window.executeAnimationFrame();
+  t.true(window.animationFrameHandlers.length > 0);
+
+  scroll.destroy();
+
+  t.is(window.animationFrameHandlers.length, 0);
+});
+
+test('tick :: is a no-op once the effect is removed', t => {
+  const scroll = new Scroll({
+    root: window,
+    scenes: [{ effect() {}, start: 0, duration: 500 }]
+  });
+
+  scroll.start();
+  scroll.removeEffect();
+
+  t.notThrows(() => scroll.tick());
+});

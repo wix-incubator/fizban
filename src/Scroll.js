@@ -122,6 +122,11 @@ export class Scroll {
    * @param {boolean} [clearLerpFrame] whether to cancel an existing lerp frame
    */
   tick (clearLerpFrame) {
+    // a frame queued before the effect was removed has nothing to update
+    if (!this.effect) {
+      return;
+    }
+
     const hasLerp = this.config.transitionActive;
 
     if (this.config.clampToScrollRange) {
@@ -168,6 +173,12 @@ export class Scroll {
    */
   destroy () {
     this.pause();
+
+    if (this._lerpFrameId) {
+      window.cancelAnimationFrame(this._lerpFrameId);
+      this._lerpFrameId = 0;
+    }
+
     this.removeEffect();
   }
 
@@ -180,10 +191,11 @@ export class Scroll {
   }
 
   /**
-   * Remove scroll handler.
+   * Remove scroll handler, and cancel its pending frame.
    */
   removeEvent () {
     this.config.root.removeEventListener('scroll', this._trigger);
+    this._trigger.cancel();
   }
 
   /**
