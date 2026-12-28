@@ -1525,3 +1525,70 @@ test('tick :: is a no-op once the effect is removed', t => {
 
   t.notThrows(() => scroll.tick());
 });
+
+test('start :: resets progress from config.measure', t => {
+  window.scrollY = 300;
+  const calls = [];
+  const scroll = new Scroll({
+    root: window,
+    velocityActive: true,
+    measure () {
+      scroll.progress.p = 120;
+    },
+    scenes: [{ effect(scene, p, v) { calls.push({ p, v }); }, start: 0, duration: 200 }]
+  });
+
+  scroll.start();
+
+  t.deepEqual(scroll.progress, { p: 120, prevP: 120, vp: 0 });
+  t.deepEqual(calls, [{ p: 0.6, v: 0 }]);
+  scroll.destroy();
+});
+
+test('start :: calls config.resetProgress', t => {
+  let resets = 0;
+  const scroll = new Scroll({
+    root: window,
+    resetProgress () {
+      resets++;
+      Object.assign(scroll.progress, { p: 50, prevP: 50, vp: 0 });
+    },
+    scenes: [{ effect() {}, start: 0, duration: 100 }]
+  });
+
+  scroll.start();
+
+  t.is(resets, 1);
+  t.is(scroll.progress.p, 50);
+  scroll.destroy();
+});
+
+test('measure :: reads the scroll position, or uses config.measure', t => {
+  const scroll = new Scroll({ root: window, scenes: [] });
+  window.scrollY = 240;
+  scroll.measure();
+  t.is(scroll.progress.p, 240);
+
+  const custom = new Scroll({
+    root: window,
+    scenes: [],
+    measure () {
+      custom.progress.p = 7;
+    }
+  });
+  custom.measure();
+  t.is(custom.progress.p, 7);
+});
+
+test('resetProgress :: with one axis given, reads the other from the root', t => {
+  window.scrollX = 30;
+  window.scrollY = 0;
+  const scroll = new Scroll({ root: window, scenes: [] });
+
+  scroll.resetProgress({ y: 80 });
+
+  t.is(window.scrollX, 30);
+  t.is(window.scrollY, 80);
+  t.is(scroll.progress.p, 80);
+  window.scrollX = 0;
+});

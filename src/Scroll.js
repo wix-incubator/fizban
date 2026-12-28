@@ -57,19 +57,28 @@ export class Scroll {
     });
 
     this._trigger = frameThrottle(() => {
-      this._measure?.();
+      this.measure();
       this.tick(true);
     });
   }
 
   /**
    * Setup event and effect, and reset progress and frame.
+   * Progress is reset by `config.resetProgress` if given, otherwise from the position `measure()` reads.
    */
   start () {
     this.setupEffect();
     this.setupEvent();
-    this.resetProgress();
+    this.config.resetProgress();
     this.tick();
+  }
+
+  /**
+   * Read the current scroll position into `progress.p`, by `config.measure` if given.
+   * Only reads, so a caller that drives several instances can measure all of them before ticking any.
+   */
+  measure () {
+    this._measure();
   }
 
   /**
@@ -80,18 +89,29 @@ export class Scroll {
   }
 
   /**
-   * Reset progress in the DOM and inner state to given x and y.
+   * Reset progress in the DOM and inner state to given x and y, or else to the position `measure()` reads.
    *
    * @param {Object} [scrollPosition]
    * @param {number} [scrollPosition.x]
    * @param {number} [scrollPosition.y]
    */
   resetProgress (scrollPosition = {}) {
-    // get current scroll position (support window, element)
     const root = this.config.root;
-    const x = scrollPosition.x || scrollPosition.x === 0 ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
-    const y = scrollPosition.y || scrollPosition.y === 0 ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
-    let p = this.config.horizontal ? x : y;
+    const hasX = scrollPosition.x || scrollPosition.x === 0;
+    const hasY = scrollPosition.y || scrollPosition.y === 0;
+    let x, y, p;
+
+    if (hasX || hasY) {
+      // get current scroll position (support window, element) for the axis that isn't given
+      x = hasX ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
+      y = hasY ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
+      p = this.config.horizontal ? x : y;
+    }
+    else {
+      this.measure();
+      p = this.progress.p;
+    }
+
     if (this.config.clampToScrollRange && this.effect) {
       p = this.effect.clampToScrollRange(p);
     }
@@ -105,8 +125,8 @@ export class Scroll {
       this.currentProgress.vp = 0;
     }
 
-    if (scrollPosition && ('x' in scrollPosition || 'y' in scrollPosition)) {
-      this.config.root.scrollTo(x, y);
+    if (hasX || hasY) {
+      root.scrollTo(x, y);
     }
   }
 
@@ -225,6 +245,8 @@ export class Scroll {
  * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on resize when `observeContentResize` or `observeViewportResize` are on. Defaults to `false`.
  * @property {Element|Window} [root] the scrollable element, defaults to window.
  * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element.
+ * @property {function(): void} [measure] reads the scroll position into the instance's `progress.p`, replacing the default read of the root's scroll position. Used on every scroll frame and when progress is reset without a position.
+ * @property {function(): void} [resetProgress] resets the instance's progress on `start()`. Defaults to the instance's `resetProgress()`.
  */
 
 /**

@@ -46,6 +46,8 @@ declare type scrollConfig = {
   clampToScrollRange?: boolean;
   root?: Element | Window;
   contentRoot?: Element;
+  measure?: () => void;
+  resetProgress?: () => void;
 };
 
 declare type ScrollScene = {
