@@ -139,8 +139,10 @@ export class Scroll {
    * @param {ScrollScene[]} scenes
    */
   addScenes (scenes) {
-    this.config.scenes = (this.config.scenes || []).concat(scenes);
-    this.effect?.addScenes(scenes);
+    const current = this.config.scenes || [];
+    const newScenes = scenes.filter(scene => !current.includes(scene));
+    this.config.scenes = current.concat(newScenes);
+    this.effect?.addScenes(newScenes);
   }
 
   /**
@@ -253,7 +255,20 @@ export class Scroll {
   setupEffect () {
     this.removeEffect();
     this._directionSign = this._getDirectionSign();
-    this.effect = getController(this.config);
+    // a clamped position may be past the range measured before a refresh, so it's measured again on refresh
+    this.effect = getController(this.config, this.config.clampToScrollRange ? () => this._retick() : undefined);
+  }
+
+  /**
+   * Re-apply progress from a fresh measure, with no velocity, after the effect's ranges were refreshed.
+   *
+   * @private
+   */
+  _retick () {
+    this.measure();
+    this.progress.p = this.effect.clampToScrollRange(this.progress.p);
+    this.progress.prevP = this.progress.p;
+    this.tick();
   }
 
   /**

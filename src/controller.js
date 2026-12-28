@@ -99,9 +99,10 @@ function getAbsoluteOffsetContext (root) {
  *
  * @private
  * @param {scrollConfig} config
+ * @param {function(): void} [retick] re-applies progress after a refresh, instead of the last position
  * @return {{tick: function, destroy: function, clampToScrollRange: function, refresh: function, addScenes: function, removeScenes: function}}
  */
-export function getController (config) {
+export function getController (config, retick) {
   const _config = defaultTo(config, DEFAULTS);
   const root = _config.root;
   const horizontal = _config.horizontal;
@@ -418,7 +419,13 @@ export function getController (config) {
     if (lastP !== undefined) {
       const p = lastP;
       lastP = undefined;
-      tick({ p, vp: 0 });
+
+      if (retick) {
+        retick();
+      }
+      else {
+        tick({ p, vp: 0 });
+      }
     }
   }
 

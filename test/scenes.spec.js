@@ -134,10 +134,19 @@ test.serial('addScenes :: ignores a scene that was already added', t => {
 
   scroll.start();
   calls = 0;
-  scroll.effect.addScenes([scene]);
+  scroll.addScenes([scene]);
 
   t.is(calls, 0);
+  t.deepEqual(scroll.config.scenes, [scene]);
   window.scrollTo(0, 50);
+  window.executeAnimationFrame();
+  t.is(calls, 1);
+
+  // the effect is rebuilt from config.scenes
+  scroll.pause();
+  scroll.start();
+  calls = 0;
+  window.scrollTo(0, 60);
   window.executeAnimationFrame();
   t.is(calls, 1);
   scroll.destroy();
@@ -503,4 +512,39 @@ test.serial('vertical :: the direction is not read and does not change progress'
   t.is(scroll.progress.p, 300);
   t.is(reads, 0);
   scroll.destroy();
+});
+
+test.serial('clampToScrollRange :: a refresh re-measures a position clamped to the previous range', async t => {
+  const docEl = window.document.documentElement;
+  const orig = { clientHeight: docEl.clientHeight, scrollHeight: docEl.scrollHeight };
+  docEl.clientHeight = 100;
+  docEl.scrollHeight = 1100; // maxScroll = 1000
+
+  const calls = [];
+  const scroll = new Scroll({
+    root: window,
+    velocityActive: true,
+    clampToScrollRange: true,
+    observeContentResize: true,
+    observeViewportEntry: false,
+    scenes: [{ effect (s, p, v) { calls.push({ p, v }); }, start: 1000, end: 2000 }]
+  });
+
+  scroll.start();
+
+  // content grows to maxScroll = 2000, and the page scrolls past 1000 before the debounced refresh
+  docEl.scrollHeight = 2100;
+  window.scrollTo(0, 1500);
+  window.executeAnimationFrame();
+  t.is(scroll.progress.p, 1000);
+  t.is(calls.at(-1).p, 0);
+
+  window.resizeObservers.at(-1).trigger([]);
+  await wait(130);
+
+  t.is(scroll.progress.p, 1500);
+  t.deepEqual(calls.at(-1), { p: 0.5, v: 0 });
+
+  scroll.destroy();
+  Object.assign(docEl, orig);
 });
