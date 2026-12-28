@@ -175,6 +175,60 @@ test.describe('lifecycle', () => {
     expect(await harness.progress('scene')).toBe(0.75);
   });
 
+  test('addScenes() runs a scene added while running at the current position, removeScenes() stops it', async ({ harness, page }) => {
+    await harness.mount(TALL_PAGE);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      window.scroller = e2e.create({ scenes: [{ start: 0, end: 1000, effect: e2e.recorder('first') }] });
+      window.scroller.start();
+    });
+    await harness.scrollTo({ y: 300 });
+
+    await page.evaluate(() => {
+      const { e2e } = window;
+      window.added = {
+        start: 200,
+        end: 400,
+        effect: e2e.recorder('added'),
+        destroy: () => { e2e.destroyed.added = true; }
+      };
+      window.scroller.addScenes([window.added]);
+    });
+    expect(await harness.calls('added')).toEqual([expect.objectContaining({ progress: 0.5 })]);
+
+    await harness.scrollTo({ y: 350 });
+    expect(await harness.progress('added')).toBe(0.75);
+
+    await page.evaluate(() => window.scroller.removeScenes([window.added]));
+    expect(await page.evaluate(() => window.e2e.destroyed.added)).toBe(true);
+
+    const calls = (await harness.calls('added')).length;
+    await harness.scrollTo({ y: 600 });
+    expect((await harness.calls('added')).length).toBe(calls);
+    expect(await harness.progress('first')).toBe(0.6);
+  });
+
+  test('refresh() re-resolves offsets after a layout change that is not observed', async ({ harness, page }) => {
+    await harness.mount(TALL_PAGE);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      window.scroller = e2e.create({ scenes: [{ start: '0%', end: '100%', effect: e2e.recorder('scene') }] });
+      window.scroller.start();
+    });
+    await harness.scrollTo({ y: 600 });
+    const before = await harness.last('scene');
+
+    await page.evaluate(() => {
+      document.getElementById('content').style.height = '6000px';
+      window.scroller.refresh();
+    });
+    const after = await harness.last('scene');
+
+    expect(after.end).toBeGreaterThan(before.end);
+    expect(after.progress).toBeCloseTo(600 / after.end, 5);
+    expect(after.velocity).toBe(0);
+  });
+
   test('destroy() runs scene destroy callbacks and stops reacting to scroll', async ({ harness, page }) => {
     await harness.mount(TALL_PAGE);
     await page.evaluate(() => {

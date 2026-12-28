@@ -58,6 +58,33 @@ test.describe('scroll roots and axes', () => {
     expect(await harness.progress('scene')).toBe(1);
   });
 
+  test('reports the logical position of an RTL element root when horizontal', async ({ harness, page }) => {
+    await harness.mount(`
+      <div id="scroller" dir="rtl" style="width: 500px; overflow-x: auto">
+        <div style="width: 3000px; height: 50px"></div>
+      </div>`);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      window.scroller = e2e.create({
+        root: document.getElementById('scroller'),
+        horizontal: true,
+        velocityActive: true,
+        clampToScrollRange: true,
+        scenes: [{ start: 0, end: 2500, effect: e2e.recorder('scene') }]
+      });
+      window.scroller.start();
+    });
+
+    await harness.scrollTo({ x: -625, target: '#scroller' });
+    expect(await harness.scrollPosition({ target: '#scroller', horizontal: true })).toBe(-625);
+    expect(await harness.last('scene')).toMatchObject({ progress: 0.25 });
+    expect((await harness.last('scene')).velocity).toBeGreaterThan(0);
+
+    await harness.scrollTo({ x: -2500, target: '#scroller' });
+    expect(await harness.progress('scene')).toBe(1);
+    expect(await page.evaluate(() => window.scroller.progress.p)).toBe(2500);
+  });
+
   test('instances on different roots update independently', async ({ harness, page }) => {
     await harness.mount(`
       <div id="a" style="height: 200px; overflow: auto"><div style="height: 1200px"></div></div>
