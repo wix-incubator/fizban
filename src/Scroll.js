@@ -1,5 +1,5 @@
 import { getController } from './controller.js';
-import { defaultTo, frameThrottle, lerp } from './utilities.js';
+import { defaultTo, frameThrottle, getIsDocumentRoot, lerp } from './utilities.js';
 
 /**
  * @private
@@ -42,16 +42,10 @@ export class Scroll {
 
     this._lerpFrameId = 0;
     this.effect = null;
-    const doc = window.document;
-    const isDocumentRoot = (
-      !this.config.root ||
-      this.config.root === doc.body ||
-      this.config.root === doc.documentElement ||
-      this.config.root === doc.scrollingElement
-    );
+    const isDocumentRoot = getIsDocumentRoot(this.config.root);
     // if no root or root is document root element then use window
     this.config.root = isDocumentRoot ? window : this.config.root;
-    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? doc.body : this.config.root.firstElementChild);
+    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? window.document.body : this.config.root.firstElementChild);
     this.config.resetProgress = this.config.resetProgress || this.resetProgress.bind(this);
 
     this._measure = this.config.measure || (() => {

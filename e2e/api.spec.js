@@ -3,14 +3,16 @@ import { test, expect } from './harness.js';
 const TALL_PAGE = '<div id="content" style="height: 3000px"></div>';
 
 test.describe('module exports', () => {
-  test('exposes Scroll and resolveScrollSource as named exports', async ({ harness, page }) => {
+  test('exposes Scroll and its helpers as named exports', async ({ harness, page }) => {
     const exports = await page.evaluate(() => Object.fromEntries(
       Object.entries(window.e2e.fizban).map(([key, value]) => [key, typeof value])
     ));
 
     expect(exports).toEqual({
       Scroll: 'function',
-      resolveScrollSource: 'function'
+      resolveScrollSource: 'function',
+      getScrollMetrics: 'function',
+      getIsDocumentRoot: 'function'
     });
   });
 

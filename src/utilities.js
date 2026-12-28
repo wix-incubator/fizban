@@ -104,7 +104,27 @@ function debounce (fn, interval) {
   return bounce;
 }
 
+/**
+ * Whether a scroll root is the document's scroller: none, the window, or the document's root, body or scrolling
+ * element, which fizban all treats as the window.
+ *
+ * @param {Element|Window|null} [root]
+ * @return {boolean}
+ */
+function getIsDocumentRoot (root) {
+  const doc = window.document;
+
+  return (
+    !root ||
+    root === window ||
+    root === doc.body ||
+    root === doc.documentElement ||
+    root === doc.scrollingElement
+  );
+}
+
 export {
+  getIsDocumentRoot,
   defaultTo,
   lerp,
   frameThrottle,

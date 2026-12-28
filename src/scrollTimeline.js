@@ -1,3 +1,5 @@
+import { getIsDocumentRoot } from './utilities.js';
+
 const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'hidden', 'overlay']);
 const SINGLE_VALUE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%|percentage|[lsd]?vh|[lsd]?vw|vmin|vmax|rem|em)?$/i;
 const DYNAMIC_UNIT_RE = /%|percentage|vh|vw|vmin|vmax|rem|em/i;
@@ -49,6 +51,7 @@ export function resolveScrollSource (scroller = 'root', sourceElement) {
 
 /**
  * Compute scroll container viewport size, total scroll size, and maximum scroll offset.
+ * The document's root, body and scrolling element are measured as the window's scroller.
  *
  * @param {Element|Window} root
  * @param {boolean} [isHorizontal=false]
@@ -56,7 +59,7 @@ export function resolveScrollSource (scroller = 'root', sourceElement) {
  */
 export function getScrollMetrics (root, isHorizontal = false) {
   const doc = window.document;
-  const el = (!root || root === window)
+  const el = getIsDocumentRoot(root)
     ? (doc.scrollingElement || doc.documentElement)
     : root;
 
