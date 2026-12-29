@@ -44,21 +44,33 @@ function lerp (a, b, t, e) {
  * Keeps the arguments from last call, even if that call gets ignored.
  *
  * @param {function} fn function to throttle
- * @return {(function(): void)}
+ * @return {function & {cancel: function(): void}}
  */
 function frameThrottle (fn) {
+  let frameId = 0;
   let throttled = false;
 
-  return function () {
+  function throttle () {
     if (!throttled) {
       throttled = true;
 
-      window.requestAnimationFrame(() => {
+      frameId = window.requestAnimationFrame(() => {
         throttled = false;
+        frameId = 0;
         fn();
       });
     }
+  }
+
+  throttle.cancel = function () {
+    if (throttled) {
+      window.cancelAnimationFrame(frameId);
+      throttled = false;
+      frameId = 0;
+    }
   };
+
+  return throttle;
 }
 
 /**
@@ -92,7 +104,27 @@ function debounce (fn, interval) {
   return bounce;
 }
 
+/**
+ * Whether a scroll root is the document's scroller: none, the window, or the document's root, body or scrolling
+ * element, which fizban all treats as the window.
+ *
+ * @param {Element|Window|null} [root]
+ * @return {boolean}
+ */
+function getIsDocumentRoot (root) {
+  const doc = window.document;
+
+  return (
+    !root ||
+    root === window ||
+    root === doc.body ||
+    root === doc.documentElement ||
+    root === doc.scrollingElement
+  );
+}
+
 export {
+  getIsDocumentRoot,
   defaultTo,
   lerp,
   frameThrottle,

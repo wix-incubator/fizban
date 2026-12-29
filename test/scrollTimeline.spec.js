@@ -7,6 +7,7 @@ import {
   getIsDynamicScrollScene,
   getTransformedScrollScene
 } from '../src/scrollTimeline.js';
+import { getIsDocumentRoot } from '../src/utilities.js';
 
 const METRICS = {
   viewportSize: 500,
@@ -219,4 +220,48 @@ test('getIsDynamicScrollScene :: detects dynamic vs static scenes', t => {
   t.true(getIsDynamicScrollScene({ start: '2rem', end: '500px' }));
   t.true(getIsDynamicScrollScene({ start: { value: 15, unit: 'percentage' }, duration: 0.01 }));
   t.true(getIsDynamicScrollScene({ start: { offset: 25 }, duration: 0.01 }));
+});
+
+test('getScrollMetrics :: the document root, body and scrolling element measure the window scroller', t => {
+  const origScrollingElement = window.document.scrollingElement;
+  const scrollingElement = { clientHeight: 300, scrollHeight: 900, clientWidth: 400, scrollWidth: 400 };
+  window.document.scrollingElement = scrollingElement;
+  const body = window.document.body;
+  const origBody = { clientHeight: body.clientHeight, scrollHeight: body.scrollHeight };
+  body.clientHeight = 900;
+  body.scrollHeight = 900;
+
+  const expected = { viewportSize: 300, scrollSize: 900, maxScroll: 600 };
+  t.deepEqual(getScrollMetrics(body), expected);
+  t.deepEqual(getScrollMetrics(window.document.documentElement), expected);
+  t.deepEqual(getScrollMetrics(scrollingElement), expected);
+  t.deepEqual(getScrollMetrics(null), expected);
+
+  Object.assign(body, origBody);
+  window.document.scrollingElement = origScrollingElement;
+});
+
+test('getIsDocumentRoot :: window, document roots and no root are the document scroller', t => {
+  const origScrollingElement = window.document.scrollingElement;
+  const scrollingElement = {};
+  window.document.scrollingElement = scrollingElement;
+
+  t.true(getIsDocumentRoot());
+  t.true(getIsDocumentRoot(null));
+  t.true(getIsDocumentRoot(window));
+  t.true(getIsDocumentRoot(window.document.body));
+  t.true(getIsDocumentRoot(window.document.documentElement));
+  t.true(getIsDocumentRoot(scrollingElement));
+  t.false(getIsDocumentRoot({ scrollTop: 0 }));
+
+  window.document.scrollingElement = origScrollingElement;
+});
+
+test('index :: exports the scroll metrics and document root helpers', async t => {
+  const fizban = await import('../index.js');
+
+  t.is(fizban.getScrollMetrics, getScrollMetrics);
+  t.is(fizban.getIsDocumentRoot, getIsDocumentRoot);
+  t.is(typeof fizban.Scroll, 'function');
+  t.is(typeof fizban.resolveScrollSource, 'function');
 });

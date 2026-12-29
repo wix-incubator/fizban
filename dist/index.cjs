@@ -46,21 +46,33 @@ function lerp (a, b, t, e) {
  * Keeps the arguments from last call, even if that call gets ignored.
  *
  * @param {function} fn function to throttle
- * @return {(function(): void)}
+ * @return {function & {cancel: function(): void}}
  */
 function frameThrottle (fn) {
+  let frameId = 0;
   let throttled = false;
 
-  return function () {
+  function throttle () {
     if (!throttled) {
       throttled = true;
 
-      window.requestAnimationFrame(() => {
+      frameId = window.requestAnimationFrame(() => {
         throttled = false;
+        frameId = 0;
         fn();
       });
     }
+  }
+
+  throttle.cancel = function () {
+    if (throttled) {
+      window.cancelAnimationFrame(frameId);
+      throttled = false;
+      frameId = 0;
+    }
   };
+
+  return throttle;
 }
 
 /**
@@ -92,6 +104,25 @@ function debounce (fn, interval) {
   };
 
   return bounce;
+}
+
+/**
+ * Whether a scroll root is the document's scroller: none, the window, or the document's root, body or scrolling
+ * element, which fizban all treats as the window.
+ *
+ * @param {Element|Window|null} [root]
+ * @return {boolean}
+ */
+function getIsDocumentRoot (root) {
+  const doc = window.document;
+
+  return (
+    !root ||
+    root === window ||
+    root === doc.body ||
+    root === doc.documentElement ||
+    root === doc.scrollingElement
+  );
 }
 
 /**
@@ -532,6 +563,7 @@ function resolveScrollSource (scroller = 'root', sourceElement) {
 
 /**
  * Compute scroll container viewport size, total scroll size, and maximum scroll offset.
+ * The document's root, body and scrolling element are measured as the window's scroller.
  *
  * @param {Element|Window} root
  * @param {boolean} [isHorizontal=false]
@@ -539,7 +571,7 @@ function resolveScrollSource (scroller = 'root', sourceElement) {
  */
 function getScrollMetrics (root, isHorizontal = false) {
   const doc = window.document;
-  const el = (!root || root === window)
+  const el = getIsDocumentRoot(root)
     ? (doc.scrollingElement || doc.documentElement)
     : root;
 
@@ -943,52 +975,54 @@ function getAbsoluteOffsetContext (root) {
  *
  * @private
  * @param {scrollConfig} config
- * @return {{tick: function, destroy: function, clampToScrollRange: function}}
+ * @param {function(): void} [retick] re-applies progress after a refresh, instead of the last position
+ * @return {{tick: function, destroy: function, clampToScrollRange: function, refresh: function, addScenes: function, removeScenes: function}}
  */
-function getController (config) {
+function getController (config, retick) {
   const _config = defaultTo(config, DEFAULTS$1);
   const root = _config.root;
   const horizontal = _config.horizontal;
-  const scenesByElement = new WeakMap();
+  const observeResize = _config.observeContentResize || _config.observeViewportResize;
+  const observeRanges = _config.observeSourcesResize || observeResize;
   let viewportSize = getViewportSize(root, horizontal);
   let absoluteOffsetContext = getAbsoluteOffsetContext(root);
   let scrollMetrics = getScrollMetrics(root, horizontal);
 
   let lastP;
-  let viewportObserver, rangesResizeObserver, contentResizeObserver, contentResizeHandler, viewportResizeHandler, scrollportResizeObserver;
-  const rangesToObserve = [];
-  const scrollRangesToObserve = [];
-  const targetToSceneGroup = new Map();
+  let viewportObserver, rangesResizeObserver, contentResizeObserver, contentMutationObserver, contentResizeHandler, viewportResizeHandler, scrollportResizeObserver;
 
-  /*
-   * Prepare scenes data.
+  // the caller's scenes in order, and the scene ticked for each
+  let sources = [];
+  const transformedBySource = new Map();
+  // view-timeline scenes are resolved by group, i.e. by `groupId`, or alone
+  const viewGroups = new Map();
+  const viewGroupBySource = new Map();
+  const viewGroupsBySource = new Map();
+  // scroll-timeline scenes whose offsets depend on the scroll range, the viewport, or fonts
+  const dynamicScrollScenes = new Set();
+  // the caller's scenes by their `viewSource`, for viewport entry
+  const sourcesByElement = new Map();
+
+  /**
+   * Resolve scenes' offsets with the cached measurements, joining view-timeline scenes to their group.
+   *
+   * @param {ScrollScene[]} scenes
    */
-  _config.scenes = Object.values(
-    // TODO(ameerf): find a polyfill and use groupBy instead of following reduce
-    config.scenes.reduce((acc, scene, index) => {
-      const key = scene.groupId ? `group-${scene.groupId}` : String(index);
-      if (acc[key]) {
-        acc[key].push(scene);
-      } else {
-        acc[key] = [scene];
-      }
-      return acc;
-    },
-    {})
-  ).flatMap(sceneGroup => {
-    const viewScenes = sceneGroup.filter(getIsViewRangeScene);
-    let transformedViewScenes = [];
+  function transformScenes (scenes) {
+    const newViewGroups = new Map();
 
-    if (viewScenes.length) {
-      transformedViewScenes = getTransformedSceneGroup(viewScenes, root, viewportSize, horizontal, absoluteOffsetContext);
-      if (_config.observeSourcesResize || _config.observeContentResize || _config.observeViewportResize) {
-        rangesToObserve.push(transformedViewScenes);
-      }
-    }
-
-    return sceneGroup.map(scene => {
+    scenes.forEach(scene => {
       if (getIsViewRangeScene(scene)) {
-        return transformedViewScenes[viewScenes.indexOf(scene)];
+        const key = scene.groupId ? `group-${scene.groupId}` : scene;
+        let groupScenes = newViewGroups.get(key);
+
+        if (!groupScenes) {
+          groupScenes = [];
+          newViewGroups.set(key, groupScenes);
+        }
+
+        groupScenes.push(scene);
+        return;
       }
 
       let transformedScene = getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext);
@@ -996,13 +1030,239 @@ function getController (config) {
         // viewport entry toggles `disabled` on the user's scene object, so keep its identity
         transformedScene = Object.assign(scene, transformedScene);
       }
-      if (getIsDynamicScrollScene(scene) && (_config.observeContentResize || _config.observeViewportResize)) {
-        scrollRangesToObserve.push(transformedScene);
+      if (getIsDynamicScrollScene(scene)) {
+        dynamicScrollScenes.add(transformedScene);
       }
-      return transformedScene;
+      transformedBySource.set(scene, transformedScene);
     });
-  });
-  _config.scenes.forEach((scene, index) => {scene.index = index;});
+
+    newViewGroups.forEach((groupSources, key) => {
+      const transformedScenes = getTransformedSceneGroup(groupSources, root, viewportSize, horizontal, absoluteOffsetContext);
+      let group = viewGroups.get(key);
+
+      if (!group) {
+        group = { key, viewSource: groupSources[0].viewSource, sources: [], scenes: [] };
+        viewGroups.set(key, group);
+        observeViewGroup(group);
+      }
+
+      group.sources.push(...groupSources);
+      group.scenes.push(...transformedScenes);
+      groupSources.forEach((scene, index) => {
+        transformedBySource.set(scene, transformedScenes[index]);
+        viewGroupBySource.set(scene, group);
+      });
+    });
+  }
+
+  /**
+   * Re-resolve a view-timeline group from the scenes it already resolved.
+   *
+   * @param {{sources: ScrollScene[], scenes: ScrollScene[]}} group
+   */
+  function retransformViewGroup (group) {
+    group.scenes = getTransformedSceneGroup(group.scenes, root, viewportSize, horizontal, absoluteOffsetContext);
+    group.sources.forEach((scene, index) => {
+      transformedBySource.set(scene, group.scenes[index]);
+    });
+  }
+
+  /**
+   * Rebuild the list of ticked scenes from the caller's scenes.
+   */
+  function updateScenes () {
+    _config.scenes = sources.map(scene => transformedBySource.get(scene));
+    _config.scenes.forEach((scene, index) => {scene.index = index;});
+  }
+
+  /*
+   * Observers, created once a scene or option needs them.
+   */
+
+  function observeViewGroup (group) {
+    let groups = viewGroupsBySource.get(group.viewSource);
+
+    if (!groups) {
+      groups = new Set();
+      viewGroupsBySource.set(group.viewSource, groups);
+      rangesResizeObserver?.observe(group.viewSource, {box: 'border-box'});
+    }
+
+    groups.add(group);
+  }
+
+  function unobserveViewGroup (group) {
+    const groups = viewGroupsBySource.get(group.viewSource);
+
+    groups.delete(group);
+    if (!groups.size) {
+      viewGroupsBySource.delete(group.viewSource);
+      rangesResizeObserver?.unobserve(group.viewSource);
+    }
+  }
+
+  /**
+   * Observe resize of view-timeline subjects.
+   */
+  function setupRangesObserver () {
+    if (rangesResizeObserver || !observeRanges || !viewGroups.size || !window.ResizeObserver) {
+      return;
+    }
+
+    rangesResizeObserver = new window.ResizeObserver(function (entries) {
+      entries.forEach(entry => {
+        // TODO: try to optimize by using `const {blockSize, inlineSize} = entry.borderBoxSize[0]`
+        viewGroupsBySource.get(entry.target)?.forEach(retransformViewGroup);
+      });
+      updateScenes();
+    });
+
+    viewGroupsBySource.forEach((groups, viewSource) => {
+      rangesResizeObserver.observe(viewSource, {box: 'border-box'});
+    });
+  }
+
+  /**
+   * Observe resize of the content, all children of an element root unless a content root is given.
+   */
+  function setupContentObserver () {
+    if (contentResizeObserver || !_config.observeContentResize || !window.ResizeObserver) {
+      return;
+    }
+
+    const contentTargets = [];
+    let observeChildren = false;
+
+    if (root === window) {
+      if (window.document.documentElement) {
+        contentTargets.push(window.document.documentElement);
+      }
+      if (_config.contentRoot && _config.contentRoot !== window.document.documentElement) {
+        contentTargets.push(_config.contentRoot);
+      }
+    }
+    else if (_config.contentRoot && _config.contentRoot !== root.firstElementChild) {
+      contentTargets.push(_config.contentRoot);
+    }
+    else {
+      // the default content root is the first child, but any child can grow the scroll range
+      observeChildren = true;
+      contentTargets.push(...Array.from(root.children || []));
+    }
+
+    contentResizeHandler = contentResizeHandler || debounce(refresh, VIEWPORT_RESIZE_INTERVAL);
+    contentResizeObserver = new window.ResizeObserver(contentResizeHandler);
+
+    contentTargets.forEach(target => {
+      contentResizeObserver.observe(target, {box: 'border-box'});
+    });
+
+    if (observeChildren && window.MutationObserver) {
+      contentMutationObserver = new window.MutationObserver(function (mutations) {
+        mutations.forEach(mutation => {
+          mutation.addedNodes.forEach(node => {
+            // an added child is reported by its first observation
+            if (node.nodeType === 1) {
+              contentResizeObserver.observe(node, {box: 'border-box'});
+            }
+          });
+          mutation.removedNodes.forEach(node => {
+            if (node.nodeType === 1) {
+              contentResizeObserver.unobserve(node);
+            }
+          });
+        });
+
+        // a removed child isn't reported by the resize observer
+        contentResizeHandler();
+      });
+
+      contentMutationObserver.observe(root, {childList: true});
+    }
+  }
+
+  /**
+   * Observe resize of the layout viewport, or the root's scrollport.
+   */
+  function setupViewportObserver () {
+    if (viewportResizeHandler || !_config.observeViewportResize) {
+      return;
+    }
+
+    if (root !== window && !window.ResizeObserver) {
+      return;
+    }
+
+    viewportResizeHandler = debounce(refresh, VIEWPORT_RESIZE_INTERVAL);
+
+    if (root === window) {
+      window.addEventListener('resize', viewportResizeHandler);
+    }
+    else {
+      scrollportResizeObserver = new window.ResizeObserver(viewportResizeHandler);
+      scrollportResizeObserver.observe(root, {box: 'border-box'});
+    }
+  }
+
+  /**
+   * Create the observers the current scenes and options need, and observe the viewport entry of new scenes.
+   *
+   * @param {ScrollScene[]} scenes the caller's new scenes
+   */
+  function setupObservers (scenes) {
+    setupRangesObserver();
+
+    const observeScroll = viewGroups.size || dynamicScrollScenes.size || _config.clampToScrollRange;
+    if (observeResize && observeScroll) {
+      setupContentObserver();
+      setupViewportObserver();
+    }
+
+    setupViewportEntryObserver(scenes);
+  }
+
+  /**
+   * Observe entry and exit of scenes into view.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  function setupViewportEntryObserver (scenes) {
+    if (!_config.observeViewportEntry || !window.IntersectionObserver) {
+      return;
+    }
+
+    scenes.forEach(scene => {
+      if (!scene.viewSource) {
+        return;
+      }
+
+      viewportObserver = viewportObserver || new window.IntersectionObserver(function (intersections) {
+        intersections.forEach(intersection => {
+          (sourcesByElement.get(intersection.target) || []).forEach(source => {
+            const transformedScene = transformedBySource.get(source);
+            if (transformedScene) {
+              transformedScene.disabled = !intersection.isIntersecting;
+            }
+          });
+        });
+      }, {
+        root: root === window ? window.document : root,
+        rootMargin: _config.viewportRootMargin,
+        threshold: 0
+      });
+
+      let elementSources = sourcesByElement.get(scene.viewSource);
+
+      if (!elementSources) {
+        elementSources = new Set();
+        sourcesByElement.set(scene.viewSource, elementSources);
+
+        viewportObserver.observe(scene.viewSource);
+      }
+
+      elementSources.add(scene);
+    });
+  }
 
   /**
    * Clamp a scroll position to `[0, maxScroll]` using the cached scroll metrics.
@@ -1015,138 +1275,132 @@ function getController (config) {
   }
 
   /**
-   * Re-measure viewport, scroll metrics, and offset context, and recompute all observed ranges.
+   * Re-measure viewport, scroll metrics, and offset context, and re-resolve all scenes' offsets that depend on them.
+   * Called on observed resizes, and available to call when the layout changed unobserved.
    */
-  function refreshDynamicRanges () {
+  function refresh () {
     absoluteOffsetContext = getAbsoluteOffsetContext(root);
     viewportSize = getViewportSize(root, horizontal);
     scrollMetrics = getScrollMetrics(root, horizontal);
 
-    if (rangesToObserve.length) {
-      const newRanges = rangesToObserve.map(sceneGroup => {
-        const newSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-        newSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = newSceneGroup[localIndex];});
+    viewGroups.forEach(retransformViewGroup);
 
-        return newSceneGroup;
-      });
-
-      // reset cache
-      rangesToObserve.length = 0;
-      rangesToObserve.push(...newRanges);
-      rangesToObserve.forEach(sceneGroup => {
-        targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
-      });
-    }
-
-    scrollRangesToObserve.forEach(scene => {
+    dynamicScrollScenes.forEach(scene => {
       Object.assign(scene, getTransformedScrollScene(scene, scrollMetrics, absoluteOffsetContext));
     });
+
+    updateScenes();
 
     // re-apply last progress on the new ranges, scroll position itself didn't change
     if (lastP !== undefined) {
       const p = lastP;
       lastP = undefined;
-      tick({ p, vp: 0 });
+
+      if (retick) {
+        retick();
+      }
+      else {
+        tick({ p, vp: 0 });
+      }
     }
   }
 
-  const shouldObserveScrollMetrics = _config.clampToScrollRange && (_config.observeContentResize || _config.observeViewportResize);
+  /**
+   * Run a scene's effect for a position.
+   *
+   * @param {ScrollScene} scene
+   * @param {number} p
+   * @param {number} velocity
+   */
+  function runScene (scene, p, velocity) {
+    // if active
+    if (!scene.disabled) {
+      const {start, end, duration} = scene;
+      // calculate scene's progress
+      const progress = calcProgress(p, start, end, duration);
 
-  if (rangesToObserve.length || scrollRangesToObserve.length || shouldObserveScrollMetrics) {
-    if (window.ResizeObserver) {
-      /*
-       * Observe resize of view-timeline subjects.
-       */
-      if (rangesToObserve.length) {
-        rangesResizeObserver = new window.ResizeObserver(function (entries) {
-          entries.forEach(entry => {
-            const sceneGroup = targetToSceneGroup.get(entry.target);
-            // TODO: try to optimize by using `const {blockSize, inlineSize} = entry.borderBoxSize[0]`
-            const transformedSceneGroup = getTransformedSceneGroup(sceneGroup, root, viewportSize, horizontal, absoluteOffsetContext);
-            transformedSceneGroup.forEach((scene, localIndex) => {_config.scenes[scene.index] = transformedSceneGroup[localIndex];});
-            // replace the old object from the cache with the new one
-            rangesToObserve.splice(rangesToObserve.indexOf(sceneGroup), 1, transformedSceneGroup);
-            targetToSceneGroup.set(entry.target, transformedSceneGroup);
-          });
-        });
+      // run effect
+      scene.effect(scene, progress, velocity);
+    }
+  }
 
-        rangesToObserve.forEach(sceneGroup => {
-          rangesResizeObserver.observe(sceneGroup[0].viewSource, {box: 'border-box'});
-          targetToSceneGroup.set(sceneGroup[0].viewSource, sceneGroup);
-        });
-      }
+  /**
+   * Add scenes, resolving only their offsets, and run them at the last position.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  function addScenes (scenes) {
+    const newScenes = scenes.filter(scene => !transformedBySource.has(scene));
 
-      /*
-       * Observe resize of content root.
-       */
-      if (_config.observeContentResize) {
-        const contentTargets = [];
-        if (root === window) {
-          if (window.document.documentElement) {
-            contentTargets.push(window.document.documentElement);
-          }
-          if (_config.contentRoot && _config.contentRoot !== window.document.documentElement) {
-            contentTargets.push(_config.contentRoot);
-          }
-        } else if (_config.contentRoot) {
-          contentTargets.push(_config.contentRoot);
-        }
-
-        if (contentTargets.length) {
-          contentResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
-          contentResizeObserver = new window.ResizeObserver(contentResizeHandler);
-
-          contentTargets.forEach(target => {
-            contentResizeObserver.observe(target, {box: 'border-box'});
-          });
-        }
-      }
+    if (!newScenes.length) {
+      return;
     }
 
-    if (_config.observeViewportResize) {
-      viewportResizeHandler = debounce(refreshDynamicRanges, VIEWPORT_RESIZE_INTERVAL);
+    sources = sources.concat(newScenes);
+    transformScenes(newScenes);
+    updateScenes();
+    setupObservers(newScenes);
 
-      if (root === window) {
-        window.addEventListener('resize', viewportResizeHandler);
-      }
-      else if (window.ResizeObserver) {
-        scrollportResizeObserver = new window.ResizeObserver(viewportResizeHandler);
-        scrollportResizeObserver.observe(root, {box: 'border-box'});
-      }
+    // the position didn't change, so the next tick would bail out before reaching the new scenes
+    if (lastP !== undefined) {
+      newScenes.forEach(scene => runScene(transformedBySource.get(scene), lastP, 0));
     }
+  }
+
+  /**
+   * Remove scenes, calling their `destroy()`.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  function removeScenes (scenes) {
+    const removed = new Set(scenes.filter(scene => transformedBySource.has(scene)));
+
+    if (!removed.size) {
+      return;
+    }
+
+    sources = sources.filter(scene => !removed.has(scene));
+
+    removed.forEach(scene => {
+      const transformedScene = transformedBySource.get(scene);
+      transformedBySource.delete(scene);
+      dynamicScrollScenes.delete(transformedScene);
+
+      const group = viewGroupBySource.get(scene);
+      if (group) {
+        const index = group.sources.indexOf(scene);
+        group.sources.splice(index, 1);
+        group.scenes.splice(index, 1);
+        viewGroupBySource.delete(scene);
+
+        if (!group.sources.length) {
+          viewGroups.delete(group.key);
+          unobserveViewGroup(group);
+        }
+      }
+
+      const elementSources = scene.viewSource && sourcesByElement.get(scene.viewSource);
+      if (elementSources) {
+        elementSources.delete(scene);
+        if (!elementSources.size) {
+          sourcesByElement.delete(scene.viewSource);
+          viewportObserver.unobserve(scene.viewSource);
+        }
+      }
+
+      transformedScene.destroy?.();
+    });
+
+    updateScenes();
   }
 
   /*
-   * Observe entry and exit of scenes into view
+   * Prepare scenes data.
    */
-  if (_config.observeViewportEntry && window.IntersectionObserver) {
-    viewportObserver = new window.IntersectionObserver(function (intersections) {
-      intersections.forEach(intersection => {
-        (scenesByElement.get(intersection.target) || []).forEach(scene => {
-          scene.disabled = !intersection.isIntersecting;
-        });
-      });
-    }, {
-      root: root === window ? window.document : root,
-      rootMargin: _config.viewportRootMargin,
-      threshold: 0
-    });
-
-    _config.scenes.forEach(scene => {
-      if (scene.viewSource) {
-        let scenesArray = scenesByElement.get(scene.viewSource);
-
-        if (!scenesArray) {
-          scenesArray = [];
-          scenesByElement.set(scene.viewSource, scenesArray);
-
-          viewportObserver.observe(scene.viewSource);
-        }
-
-        scenesArray.push(scene);
-      }
-    });
-  }
+  sources = (config.scenes || []).slice();
+  transformScenes(sources);
+  updateScenes();
+  setupObservers(sources);
 
   /**
    * Updates progress in all scene effects.
@@ -1168,15 +1422,7 @@ function getController (config) {
      * Perform scene progression.
      */
     for (let scene of _config.scenes) {
-      // if active
-      if (!scene.disabled) {
-        const {start, end, duration} = scene;
-        // calculate scene's progress
-        const progress = calcProgress(p, start, end, duration);
-
-        // run effect
-        scene.effect(scene, progress, velocity);
-      }
+      runScene(scene, p, velocity);
     }
 
     // cache last position
@@ -1199,6 +1445,11 @@ function getController (config) {
       rangesResizeObserver = null;
     }
 
+    if (contentMutationObserver) {
+      contentMutationObserver.disconnect();
+      contentMutationObserver = null;
+    }
+
     if (contentResizeObserver) {
       contentResizeObserver.disconnect();
       contentResizeObserver = null;
@@ -1218,6 +1469,7 @@ function getController (config) {
       else {
         window.removeEventListener('resize', viewportResizeHandler);
       }
+      viewportResizeHandler = null;
     }
   }
 
@@ -1227,7 +1479,10 @@ function getController (config) {
   return {
     tick,
     destroy,
-    clampToScrollRange
+    clampToScrollRange,
+    refresh,
+    addScenes,
+    removeScenes
   };
 }
 
@@ -1271,41 +1526,46 @@ class Scroll {
     };
 
     this._lerpFrameId = 0;
+    // -1 on an RTL horizontal axis, whose physical position runs from 0 to negative
+    this._directionSign = 1;
     this.effect = null;
-    const doc = window.document;
-    const isDocumentRoot = (
-      !this.config.root ||
-      this.config.root === doc.body ||
-      this.config.root === doc.documentElement ||
-      this.config.root === doc.scrollingElement
-    );
+    const isDocumentRoot = getIsDocumentRoot(this.config.root);
     // if no root or root is document root element then use window
     this.config.root = isDocumentRoot ? window : this.config.root;
-    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? doc.body : this.config.root.firstElementChild);
+    this.config.contentRoot = this.config.contentRoot || (isDocumentRoot ? window.document.body : this.config.root.firstElementChild);
     this.config.resetProgress = this.config.resetProgress || this.resetProgress.bind(this);
 
     this._measure = this.config.measure || (() => {
       const root = this.config.root;
       // get current scroll position from window or element
       this.progress.p = this.config.horizontal
-        ? root.scrollX || root.scrollLeft || 0
+        ? this._toLogicalPosition(root.scrollX || root.scrollLeft || 0)
         : root.scrollY || root.scrollTop || 0;
     });
 
     this._trigger = frameThrottle(() => {
-      this._measure?.();
+      this.measure();
       this.tick(true);
     });
   }
 
   /**
    * Setup event and effect, and reset progress and frame.
+   * Progress is reset by `config.resetProgress` if given, otherwise from the position `measure()` reads.
    */
   start () {
     this.setupEffect();
     this.setupEvent();
-    this.resetProgress();
+    this.config.resetProgress();
     this.tick();
+  }
+
+  /**
+   * Read the current scroll position into `progress.p`, by `config.measure` if given.
+   * Only reads, so a caller that drives several instances can measure all of them before ticking any.
+   */
+  measure () {
+    this._measure();
   }
 
   /**
@@ -1316,18 +1576,29 @@ class Scroll {
   }
 
   /**
-   * Reset progress in the DOM and inner state to given x and y.
+   * Reset progress in the DOM and inner state to given x and y, or else to the position `measure()` reads.
    *
    * @param {Object} [scrollPosition]
    * @param {number} [scrollPosition.x]
    * @param {number} [scrollPosition.y]
    */
   resetProgress (scrollPosition = {}) {
-    // get current scroll position (support window, element)
     const root = this.config.root;
-    const x = scrollPosition.x || scrollPosition.x === 0 ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
-    const y = scrollPosition.y || scrollPosition.y === 0 ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
-    let p = this.config.horizontal ? x : y;
+    const hasX = scrollPosition.x || scrollPosition.x === 0;
+    const hasY = scrollPosition.y || scrollPosition.y === 0;
+    let x, y, p;
+
+    if (hasX || hasY) {
+      // get current scroll position (support window, element) for the axis that isn't given
+      x = hasX ? scrollPosition.x : root.scrollX || root.scrollLeft || 0;
+      y = hasY ? scrollPosition.y : root.scrollY || root.scrollTop || 0;
+      p = this.config.horizontal ? this._toLogicalPosition(x) : y;
+    }
+    else {
+      this.measure();
+      p = this.progress.p;
+    }
+
     if (this.config.clampToScrollRange && this.effect) {
       p = this.effect.clampToScrollRange(p);
     }
@@ -1341,8 +1612,43 @@ class Scroll {
       this.currentProgress.vp = 0;
     }
 
-    if (scrollPosition && ('x' in scrollPosition || 'y' in scrollPosition)) {
-      this.config.root.scrollTo(x, y);
+    if (hasX || hasY) {
+      root.scrollTo(x, y);
+    }
+  }
+
+  /**
+   * Add scenes to a running instance, resolving only their offsets, and run them at the current progress.
+   * Before `start()` they're only added to `config.scenes`.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  addScenes (scenes) {
+    const current = this.config.scenes || [];
+    const newScenes = scenes.filter(scene => !current.includes(scene));
+    this.config.scenes = current.concat(newScenes);
+    this.effect?.addScenes(newScenes);
+  }
+
+  /**
+   * Remove scenes from the instance, calling their `destroy()` if it's running.
+   *
+   * @param {ScrollScene[]} scenes
+   */
+  removeScenes (scenes) {
+    const removed = new Set(scenes);
+    this.config.scenes = (this.config.scenes || []).filter(scene => !removed.has(scene));
+    this.effect?.removeScenes(scenes);
+  }
+
+  /**
+   * Re-measure the viewport, the scroll range and every scene's offsets, e.g. after a layout change that isn't
+   * observed, and re-apply the current progress.
+   */
+  refresh () {
+    if (this.effect) {
+      this._directionSign = this._getDirectionSign();
+      this.effect.refresh();
     }
   }
 
@@ -1352,6 +1658,11 @@ class Scroll {
    * @param {boolean} [clearLerpFrame] whether to cancel an existing lerp frame
    */
   tick (clearLerpFrame) {
+    // a frame queued before the effect was removed has nothing to update
+    if (!this.effect) {
+      return;
+    }
+
     const hasLerp = this.config.transitionActive;
 
     if (this.config.clampToScrollRange) {
@@ -1398,6 +1709,12 @@ class Scroll {
    */
   destroy () {
     this.pause();
+
+    if (this._lerpFrameId) {
+      window.cancelAnimationFrame(this._lerpFrameId);
+      this._lerpFrameId = 0;
+    }
+
     this.removeEffect();
   }
 
@@ -1410,10 +1727,11 @@ class Scroll {
   }
 
   /**
-   * Remove scroll handler.
+   * Remove scroll handler, and cancel its pending frame.
    */
   removeEvent () {
     this.config.root.removeEventListener('scroll', this._trigger);
+    this._trigger.cancel();
   }
 
   /**
@@ -1421,7 +1739,46 @@ class Scroll {
    */
   setupEffect () {
     this.removeEffect();
-    this.effect = getController(this.config);
+    this._directionSign = this._getDirectionSign();
+    // a clamped position may be past the range measured before a refresh, so it's measured again on refresh
+    this.effect = getController(this.config, this.config.clampToScrollRange ? () => this._retick() : undefined);
+  }
+
+  /**
+   * Re-apply progress from a fresh measure, with no velocity, after the effect's ranges were refreshed.
+   *
+   * @private
+   */
+  _retick () {
+    this.measure();
+    this.progress.p = this.effect.clampToScrollRange(this.progress.p);
+    this.progress.prevP = this.progress.p;
+    this.tick();
+  }
+
+  /**
+   * @private
+   * @return {number} -1 if the axis is the horizontal one of an RTL root, otherwise 1
+   */
+  _getDirectionSign () {
+    if (!this.config.horizontal) {
+      return 1;
+    }
+
+    const root = this.config.root;
+    const element = root === window ? window.document.documentElement : root;
+    return window.getComputedStyle(element)?.direction === 'rtl' ? -1 : 1;
+  }
+
+  /**
+   * The logical position of a physical one on the scroll axis: an RTL horizontal axis runs from 0 to negative.
+   *
+   * @private
+   * @param {number} position
+   * @return {number}
+   */
+  _toLogicalPosition (position) {
+    return position * this._directionSign || 0;
   }
 
   /**
@@ -1436,7 +1793,7 @@ class Scroll {
 /**
  * @typedef {object} scrollConfig
  * @property {ScrollScene[]} scenes list of effect scenes to perform during scroll.
- * @property {boolean} [horizontal] whether to use the horizontal axis. Defaults to `false`.
+ * @property {boolean} [horizontal] whether to use the horizontal axis. Defaults to `false`. On an RTL root (by its `direction`, read on `setupEffect()` and `refresh()`) progress is the logical position, from 0 at the start edge, while `resetProgress()` takes physical positions as `scrollTo()` does.
  * @property {boolean} [transitionActive] whether to animate effect progress.
  * @property {number} [transitionFriction] between 0 to 1, amount of friction effect in the transition. 1 being no movement and 0 as no friction. Defaults to 0.4.
  * @property {boolean} [velocityActive] whether to calculate velocity with progress.
@@ -1445,10 +1802,12 @@ class Scroll {
  * @property {boolean} [viewportRootMargin] `rootMargin` option to be used for viewport observation. Defaults to `'7% 7%'`.
  * @property {boolean} [observeViewportResize] whether to observe resize of the layout viewport. Defaults to `false`.
  * @property {boolean} [observeSourcesResize] whether to observe resize of view-timeline source elements. Defaults to `false`.
- * @property {boolean} [observeContentResize] whether to observe resize of content root of the scroll container. Defaults to `false`.
- * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on resize when `observeContentResize` or `observeViewportResize` are on. Defaults to `false`.
+ * @property {boolean} [observeContentResize] whether to observe resize of the scroll container's content: the content root if given, otherwise the document's root and body for the window, or all children of an element root, including ones added later. Defaults to `false`.
+ * @property {boolean} [clampToScrollRange] whether to clamp scroll progress to `[0, maxScroll]` before computing velocity. `maxScroll` is measured on start, and re-measured on `refresh()` and on resize when `observeContentResize` or `observeViewportResize` are on, so it's never read on a scroll frame. Defaults to `false`.
  * @property {Element|Window} [root] the scrollable element, defaults to window.
- * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element.
+ * @property {Element} [contentRoot] the root element for the content, defaults to first child of root or body element. Given for an element root, only it is observed for content resize, instead of all of the root's children.
+ * @property {function(): void} [measure] reads the scroll position into the instance's `progress.p`, replacing the default read of the root's scroll position. Used on every scroll frame and when progress is reset without a position.
+ * @property {function(): void} [resetProgress] resets the instance's progress on `start()`. Defaults to the instance's `resetProgress()`.
  */
 
 /**
@@ -1510,4 +1869,6 @@ class Scroll {
  */
 
 exports.Scroll = Scroll;
+exports.getIsDocumentRoot = getIsDocumentRoot;
+exports.getScrollMetrics = getScrollMetrics;
 exports.resolveScrollSource = resolveScrollSource;

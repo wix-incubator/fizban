@@ -129,4 +129,42 @@ test.describe('clampToScrollRange', () => {
       return window.scroller.progress.p;
     })).toBe(3400);
   });
+
+  test('follows content added past the first child of an element root with observeContentResize', async ({ harness, page }) => {
+    await harness.mount(`
+      <div id="scroller" style="height: 500px; overflow-y: auto">
+        <div style="height: 1500px"></div>
+      </div>`);
+    await page.evaluate(() => {
+      const { e2e } = window;
+      window.scroller = e2e.create({
+        root: document.getElementById('scroller'),
+        clampToScrollRange: true,
+        observeContentResize: true,
+        observeViewportEntry: false,
+        scenes: [{ start: '50%', end: '100%', effect: e2e.recorder('scene') }]
+      });
+      window.scroller.start();
+    });
+
+    await harness.scrollTo({ y: 750, target: '#scroller' });
+    expect(await harness.last('scene')).toMatchObject({ start: 500, end: 1000, progress: 0.5 });
+
+    // maxScroll 1000 -> 2000: the scene moves to 1000 -> 2000
+    await page.evaluate(() => {
+      const added = document.createElement('div');
+      added.style.height = '1000px';
+      document.getElementById('scroller').append(added);
+    });
+
+    await expect.poll(() => harness.last('scene')).toMatchObject({ start: 1000, end: 2000, progress: 0 });
+
+    await harness.scrollTo({ y: 1500, target: '#scroller' });
+    expect(await harness.progress('scene')).toBe(0.5);
+    expect(await page.evaluate(() => window.scroller.progress.p)).toBe(1500);
+
+    // a removed child shrinks the range back
+    await page.evaluate(() => document.getElementById('scroller').lastElementChild.remove());
+    await expect.poll(() => harness.last('scene')).toMatchObject({ start: 500, end: 1000 });
+  });
 });
